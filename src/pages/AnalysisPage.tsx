@@ -100,19 +100,15 @@ const NAV_SECTIONS: Array<{
 
 function SidebarStatusIcon({ status }: { status: ModuleLoadStatus }) {
   if (status === 'loading') {
-    return (
-      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-label="Loading" />
-    );
+    return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />;
   }
   if (status === 'error') {
-    return (
-      <XCircle className="h-3.5 w-3.5 shrink-0 text-critical" aria-label="Unavailable or error" />
-    );
+    return <XCircle className="h-3.5 w-3.5 shrink-0 text-critical" aria-hidden="true" />;
   }
   return (
     <CheckCircle2
       className={`h-3.5 w-3.5 shrink-0 ${status === 'warning' ? 'text-warning' : 'text-success'}`}
-      aria-label={status === 'warning' ? 'Partial results' : 'Loaded'}
+      aria-hidden="true"
     />
   );
 }
@@ -520,6 +516,7 @@ export function AnalysisPage() {
                     <button
                       key={sec.id}
                       type="button"
+                      data-status={st}
                       onClick={() => setActiveSection(sec.id)}
                       className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
                         active
