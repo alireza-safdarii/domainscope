@@ -43,15 +43,15 @@ interface DohEndpoint {
 
 const DOH_ENDPOINTS: DohEndpoint[] = [
   {
-    name: 'Google DoH',
-    buildUrl: (name, typeName) =>
-      `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`,
-  },
-  {
     name: 'Cloudflare DoH',
     buildUrl: (name, typeName) =>
       `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`,
     headers: { Accept: 'application/dns-json' },
+  },
+  {
+    name: 'Google DoH',
+    buildUrl: (name, typeName) =>
+      `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`,
   },
   {
     name: 'Mozilla Cloudflare DoH',
@@ -68,6 +68,58 @@ const DOH_ENDPOINTS: DohEndpoint[] = [
 
 let preferredEndpointIndex = 0;
 
+// Bounded concurrency semaphore for DoH requests to stay well within public rate limits
+let activeDohCount = 0;
+const dohWaitQueue: Array<() => void> = [];
+const MAX_CONCURRENT_DOH = 6;
+
+async function withDohSlot<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (activeDohCount >= MAX_CONCURRENT_DOH) {
+    await new Promise<void>((resolve, reject) => {
+      const onReady = () => resolve();
+      dohWaitQueue.push(onReady);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          const idx = dohWaitQueue.indexOf(onReady);
+          if (idx >= 0) dohWaitQueue.splice(idx, 1);
+          reject(new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true },
+      );
+    });
+  }
+  activeDohCount += 1;
+  try {
+    return await fn();
+  } finally {
+    activeDohCount -= 1;
+    const next = dohWaitQueue.shift();
+    if (next) next();
+  }
+}
+
+// Short-TTL cache to deduplicate identical DoH lookups within an analysis run
+const dohCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    promise: Promise<{
+      entries: DnsRecordEntry[];
+      allEntries: DnsRecordEntry[];
+      adFlag?: boolean;
+      resolver: string;
+      error?: string;
+    }>;
+  }
+>();
+const DOH_CACHE_TTL_MS = 60_000;
+
+export function clearDohCache(): void {
+  dohCache.clear();
+  preferredEndpointIndex = 0;
+}
+
 function normalizeDnsData(raw: string, typeName: string): string {
   const cleaned = raw.trim();
   if (typeName === 'TXT') {
@@ -76,33 +128,45 @@ function normalizeDnsData(raw: string, typeName: string): string {
   return cleaned;
 }
 
-async function queryDohRecord(
+export async function queryDohRecord(
   name: string,
   typeName: string,
   signal?: AbortSignal,
-): Promise<{ entries: DnsRecordEntry[]; adFlag?: boolean; resolver: string; error?: string }> {
-  const order = [
-    ...DOH_ENDPOINTS.slice(preferredEndpointIndex),
-    ...DOH_ENDPOINTS.slice(0, preferredEndpointIndex),
-  ];
+): Promise<{
+  entries: DnsRecordEntry[];
+  allEntries: DnsRecordEntry[];
+  adFlag?: boolean;
+  resolver: string;
+  error?: string;
+}> {
+  const cacheKey = `${name.toLowerCase()}|${typeName.toUpperCase()}`;
+  const cached = dohCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.promise;
+  }
 
-  let lastError = 'DNS lookup failed.';
-  for (const endpoint of order) {
-    if (signal?.aborted) break;
-    const res = await fetchJsonWithGuard<GoogleDnsResponse>(endpoint.buildUrl(name, typeName), {
-      headers: endpoint.headers,
-      timeoutMs: 6500,
-      maxRetries: 0,
-      signal,
-    });
+  const runPromise = withDohSlot(async () => {
+    const order = [
+      ...DOH_ENDPOINTS.slice(preferredEndpointIndex),
+      ...DOH_ENDPOINTS.slice(0, preferredEndpointIndex),
+    ];
 
-    if (res.ok && res.data && typeof res.data.Status === 'number') {
-      const idx = DOH_ENDPOINTS.indexOf(endpoint);
-      if (idx >= 0) preferredEndpointIndex = idx;
+    let lastError = 'DNS lookup failed.';
+    for (const endpoint of order) {
+      if (signal?.aborted) break;
+      const res = await fetchJsonWithGuard<GoogleDnsResponse>(endpoint.buildUrl(name, typeName), {
+        headers: endpoint.headers,
+        timeoutMs: 5500,
+        maxRetries: 0,
+        signal,
+      });
 
-      const answers = res.data.Answer ?? [];
-      const entries: DnsRecordEntry[] = answers
-        .map((ans) => {
+      if (res.ok && res.data && typeof res.data.Status === 'number') {
+        const idx = DOH_ENDPOINTS.indexOf(endpoint);
+        if (idx >= 0) preferredEndpointIndex = idx;
+
+        const answers = res.data.Answer ?? [];
+        const allEntries: DnsRecordEntry[] = answers.map((ans) => {
           const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? `TYPE${ans.type}`;
           return {
             name: ans.name.replace(/\.$/, ''),
@@ -113,20 +177,30 @@ async function queryDohRecord(
             resolver: endpoint.name,
             adFlag: res.data?.AD,
           };
-        })
-        .filter((entry) => entry.typeName === typeName);
+        });
+        const entries = allEntries.filter((entry) => entry.typeName === typeName);
 
-      return { entries, adFlag: res.data.AD, resolver: endpoint.name };
+        return { entries, allEntries, adFlag: res.data.AD, resolver: endpoint.name };
+      }
+
+      lastError = res.error ?? lastError;
     }
 
-    lastError = res.error ?? lastError;
-  }
-
-  return {
-    entries: [],
+    return {
+      entries: [],
+      allEntries: [],
+      resolver: 'Public DoH Resolvers',
+      error: lastError,
+    };
+  }, signal).catch((err: unknown) => ({
+    entries: [] as DnsRecordEntry[],
+    allEntries: [] as DnsRecordEntry[],
     resolver: 'Public DoH Resolvers',
-    error: lastError,
-  };
+    error: err instanceof Error ? err.message : 'DNS lookup aborted.',
+  }));
+
+  dohCache.set(cacheKey, { expiresAt: Date.now() + DOH_CACHE_TTL_MS, promise: runPromise });
+  return runPromise;
 }
 
 export async function queryAllDomainDns(
@@ -172,8 +246,8 @@ export async function queryAllDomainDns(
     return {
       value: null,
       status: 'error',
-      source: 'Google / Cloudflare / Mozilla / AliDNS DoH',
-      sourceUrl: 'https://dns.google/',
+      source: 'Cloudflare / Google / Mozilla / AliDNS DoH',
+      sourceUrl: 'https://cloudflare-dns.com/',
       timestamp,
       confidence: 'unknown',
       availability: 'error',
@@ -190,8 +264,8 @@ export async function queryAllDomainDns(
       errors,
     },
     status: Object.keys(errors).length > 0 ? 'partial' : 'ok',
-    source: Array.from(resolversUsed).join(' / ') || 'Google DoH',
-    sourceUrl: 'https://dns.google/',
+    source: Array.from(resolversUsed).join(' / ') || 'Cloudflare DoH',
+    sourceUrl: 'https://cloudflare-dns.com/',
     timestamp,
     confidence: 'high',
     availability: 'available',
@@ -225,14 +299,12 @@ export async function resolveHostBasic(
   hostname: string,
   signal?: AbortSignal,
 ): Promise<{ resolves: boolean; ips: string[]; cnameTarget?: string }> {
-  const [aRes, cnameRes] = await Promise.all([
-    queryDohRecord(hostname, 'A', signal),
-    queryDohRecord(hostname, 'CNAME', signal),
-  ]);
-  const ips = aRes.entries
+  // Single DoH type=A query also returns CNAME hops in Answer
+  const aRes = await queryDohRecord(hostname, 'A', signal);
+  const ips = aRes.allEntries
     .filter((e) => e.typeName === 'A' && parseIpv4Bytes(e.data) !== null)
     .map((e) => e.data);
-  const cname = cnameRes.entries.find((e) => e.typeName === 'CNAME')?.data.replace(/\.$/, '');
+  const cname = aRes.allEntries.find((e) => e.typeName === 'CNAME')?.data.replace(/\.$/, '');
   return {
     resolves: ips.length > 0,
     ips,

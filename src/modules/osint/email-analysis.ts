@@ -1,6 +1,10 @@
 import type { DnsQueryBundle } from '@/types/intelligence';
-import { queryPtrRecord, queryTxtRecord, resolveHostBasic } from '@/providers/google-dns';
-import { fetchJsonWithGuard } from '@/utils/http';
+import {
+  queryDohRecord,
+  queryPtrRecord,
+  queryTxtRecord,
+  resolveHostBasic,
+} from '@/providers/google-dns';
 
 export interface EmailAnalysisResult {
   mxRecords: Array<{ priority: number; exchange: string; ips: string[]; ptrs: string[] }>;
@@ -120,12 +124,8 @@ export async function countSpfDnsLookups(
 }
 
 async function queryTlsaRecord(mxHost: string, signal?: AbortSignal): Promise<string[]> {
-  const res = await fetchJsonWithGuard<{ Answer?: Array<{ type: number; data: string }> }>(
-    `https://dns.google/resolve?name=${encodeURIComponent(`_25._tcp.${mxHost}`)}&type=TLSA`,
-    { timeoutMs: 4500, maxRetries: 0, signal },
-  );
-  if (!res.ok || !res.data?.Answer) return [];
-  return res.data.Answer.filter((a) => a.type === 52).map((a) => a.data);
+  const res = await queryDohRecord(`_25._tcp.${mxHost}`, 'TLSA', signal);
+  return res.entries.map((a) => a.data);
 }
 
 export async function analyzeEmailInfrastructure(

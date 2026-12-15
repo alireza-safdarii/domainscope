@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryCertificateTransparency } from '@/providers/crt-sh';
-import { queryAllDomainDns } from '@/providers/google-dns';
+import { clearDohCache, queryAllDomainDns } from '@/providers/google-dns';
 
 function requestUrlToString(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -9,14 +9,18 @@ function requestUrlToString(input: RequestInfo | URL): string {
 }
 
 describe('Provider Resilience & Error Handling', () => {
+  beforeEach(() => {
+    clearDohCache();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('falls back to Cloudflare DoH when Google DoH fails', async () => {
+  it('falls back to Google DoH when Cloudflare DoH fails', async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = requestUrlToString(input);
-      if (url.includes('dns.google')) {
+      if (url.includes('cloudflare-dns.com')) {
         return Promise.resolve(new Response('Service Unavailable', { status: 503 }));
       }
       return Promise.resolve(
@@ -26,7 +30,7 @@ describe('Provider Resilience & Error Handling', () => {
             AD: true,
             Answer: [{ name: 'example.com.', type: 1, TTL: 300, data: '93.184.216.34' }],
           }),
-          { status: 200, headers: { 'Content-Type': 'application/dns-json' } },
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
       );
     });
@@ -34,7 +38,7 @@ describe('Provider Resilience & Error Handling', () => {
     vi.stubGlobal('fetch', fetchMock);
     const res = await queryAllDomainDns('example.com');
     expect(res.status).not.toBe('error');
-    expect(res.value?.resolversUsed).toContain('Cloudflare DoH');
+    expect(res.value?.resolversUsed).toContain('Google DoH');
     expect(res.value?.records.A?.[0]?.data).toBe('93.184.216.34');
   });
 

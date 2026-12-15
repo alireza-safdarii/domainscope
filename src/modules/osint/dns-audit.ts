@@ -1,10 +1,6 @@
 import type { DnsAuditResult, DnsQueryBundle } from '@/types/intelligence';
-import { resolveHostBasic } from '@/providers/google-dns';
+import { queryDohRecord, resolveHostBasic } from '@/providers/google-dns';
 import { fetchJsonWithGuard } from '@/utils/http';
-
-interface DohJsonResponse {
-  Answer?: Array<{ type: number; data: string }>;
-}
 
 const DNSSEC_ALG_MAP: Record<number, { name: string; strength: 'strong' | 'legacy' | 'unknown' }> =
   {
@@ -34,27 +30,16 @@ export async function auditDnsSecurity(
   signal?: AbortSignal,
 ): Promise<DnsAuditResult> {
   const [dsRes, dnskeyRes] = await Promise.allSettled([
-    fetchJsonWithGuard<DohJsonResponse>(
-      `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=DS`,
-      { timeoutMs: 5500, maxRetries: 0, signal },
-    ),
-    fetchJsonWithGuard<DohJsonResponse>(
-      `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=DNSKEY`,
-      { timeoutMs: 5500, maxRetries: 0, signal },
-    ),
+    queryDohRecord(domain, 'DS', signal),
+    queryDohRecord(domain, 'DNSKEY', signal),
   ]);
 
-  const dnssecDsCount =
-    dsRes.status === 'fulfilled' && dsRes.value.ok
-      ? (dsRes.value.data?.Answer?.filter((a) => a.type === 43).length ?? 0)
-      : 0;
+  const dnssecDsCount = dsRes.status === 'fulfilled' ? dsRes.value.entries.length : 0;
 
   const algSeen = new Set<number>();
   const dnssecAlgorithms: DnsAuditResult['dnssecAlgorithms'] = [];
-  if (dnskeyRes.status === 'fulfilled' && dnskeyRes.value.ok) {
-    for (const ans of dnskeyRes.value.data?.Answer ?? []) {
-      if (ans.type !== 48) continue;
-      // DNSKEY format: flags protocol algorithm publicKey
+  if (dnskeyRes.status === 'fulfilled') {
+    for (const ans of dnskeyRes.value.entries) {
       const parts = ans.data.trim().split(/\s+/);
       const algId = Number.parseInt(parts[2] ?? '', 10);
       if (!Number.isNaN(algId) && !algSeen.has(algId)) {
@@ -75,7 +60,7 @@ export async function auditDnsSecurity(
 
   const nsHosts = (dns?.records.NS ?? [])
     .map((r) => r.data.replace(/\.$/, '').toLowerCase())
-    .slice(0, 6);
+    .slice(0, 4);
 
   const nsRecords: DnsAuditResult['nsDiversity']['nameservers'] = [];
   const asnSet = new Set<number>();

@@ -83,8 +83,8 @@ export async function analyzePassiveSubdomains(params: {
 
   const allFindings = Array.from(map.values()).sort((a, b) => a.hostname.localeCompare(b.hostname));
 
-  // Resolve up to 14 passive subdomains via DoH to verify active DNS & check dangling CNAMEs
-  const toResolve = allFindings.slice(0, 14);
+  // Resolve up to 10 passive subdomains via DoH to verify active DNS & check dangling CNAMEs
+  const toResolve = allFindings.slice(0, 10);
   await Promise.allSettled(
     toResolve.map(async (sub) => {
       const res = await resolveHostBasic(sub.hostname, signal);
