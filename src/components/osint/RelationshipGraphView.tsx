@@ -55,7 +55,8 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
     () => new Set(Object.keys(NODE_LABELS) as GraphNodeData['type'][]),
   );
   const [selected, setSelected] = useState<SelectedItem>(null);
-  const [layoutName, setLayoutName] = useState<'cose' | 'breadthfirst'>('cose');
+  const [layoutName, setLayoutName] = useState<'cose' | 'concentric' | 'breadthfirst'>('cose');
+  const [showEdgeLabels, setShowEdgeLabels] = useState(false);
 
   const filteredNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -108,13 +109,18 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
             'background-color': 'data(color)',
             label: 'data(label)',
             color: '#F8FAFC',
-            'font-size': '10px',
+            'font-size': '11px',
+            'font-weight': 'normal',
             'text-valign': 'bottom',
-            'text-margin-y': 6,
+            'text-margin-y': 8,
             'text-wrap': 'ellipsis',
-            'text-max-width': '110px',
-            width: 24,
-            height: 24,
+            'text-max-width': '150px',
+            'text-background-color': '#0B0F19',
+            'text-background-opacity': 0.9,
+            'text-background-padding': '3px',
+            'text-background-shape': 'roundrectangle',
+            width: 26,
+            height: 26,
             'border-width': 2,
             'border-color': '#0B0F19',
           },
@@ -122,9 +128,9 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
         {
           selector: 'node[nodeType = "domain"]',
           style: {
-            width: 36,
-            height: 36,
-            'font-size': '12px',
+            width: 40,
+            height: 40,
+            'font-size': '13px',
             'font-weight': 'bold',
             'border-color': '#F8FAFC',
           },
@@ -137,28 +143,66 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
             'target-arrow-color': '#475569',
             'target-arrow-shape': 'triangle',
             'curve-style': 'bezier',
-            label: 'data(label)',
-            'font-size': '8px',
+            label: showEdgeLabels ? 'data(label)' : '',
+            'font-size': '9px',
             color: '#94A3B8',
+            'text-background-color': '#0B0F19',
+            'text-background-opacity': 0.85,
+            'text-background-padding': '2px',
             'text-rotation': 'autorotate',
           },
         },
         {
-          selector: ':selected',
+          selector: 'edge:selected',
+          style: {
+            label: 'data(label)',
+            width: 2.5,
+            'line-color': '#3B82F6',
+            'target-arrow-color': '#3B82F6',
+            color: '#F8FAFC',
+          },
+        },
+        {
+          selector: 'node:selected',
           style: {
             'border-color': '#F8FAFC',
             'border-width': 3,
-            'line-color': '#3B82F6',
-            'target-arrow-color': '#3B82F6',
           },
         },
       ],
-      layout: {
-        name: layoutName,
-        animate: false,
-        fit: true,
-        padding: 30,
-      },
+      layout:
+        layoutName === 'cose'
+          ? {
+              name: 'cose',
+              animate: false,
+              fit: true,
+              padding: 50,
+              nodeRepulsion: () => 26000,
+              idealEdgeLength: () => 185,
+              edgeElasticity: () => 80,
+              nodeOverlap: 65,
+              gravity: 0.16,
+              numIter: 1200,
+            }
+          : layoutName === 'concentric'
+            ? {
+                name: 'concentric',
+                animate: false,
+                fit: true,
+                padding: 50,
+                minNodeSpacing: 75,
+                avoidOverlap: true,
+                concentric: (node) => (node.data('nodeType') === 'domain' ? 10 : 1),
+                levelWidth: () => 2,
+              }
+            : {
+                name: 'breadthfirst',
+                animate: false,
+                fit: true,
+                padding: 50,
+                spacingFactor: 1.85,
+                avoidOverlap: true,
+              },
       wheelSensitivity: 0.2,
     });
 
@@ -179,7 +223,7 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
       cy.destroy();
       cyRef.current = null;
     };
-  }, [filteredNodes, filteredEdges, layoutName]);
+  }, [filteredNodes, filteredEdges, layoutName, showEdgeLabels]);
 
   const toggleType = (type: GraphNodeData['type']) => {
     setEnabledTypes((prev) => {
@@ -269,9 +313,26 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => setLayoutName((l) => (l === 'cose' ? 'breadthfirst' : 'cose'))}
+                onClick={() =>
+                  setLayoutName((l) =>
+                    l === 'cose' ? 'concentric' : l === 'concentric' ? 'breadthfirst' : 'cose',
+                  )
+                }
               >
-                Layout: {layoutName === 'cose' ? 'Force' : 'Hierarchy'}
+                Layout:{' '}
+                {layoutName === 'cose'
+                  ? 'Spacious Force'
+                  : layoutName === 'concentric'
+                    ? 'Concentric'
+                    : 'Hierarchy'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={showEdgeLabels ? 'secondary' : 'outline'}
+                onClick={() => setShowEdgeLabels((v) => !v)}
+              >
+                Edge Labels: {showEdgeLabels ? 'On' : 'Off'}
               </Button>
               <Button type="button" size="sm" variant="secondary" onClick={handleExportPng}>
                 <Download className="h-3.5 w-3.5" />
@@ -326,14 +387,14 @@ export function RelationshipGraphView({ targetName, nodes, edges }: Relationship
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
             <div className="lg:col-span-3">
               {filteredNodes.length === 0 ? (
-                <div className="flex h-[480px] items-center justify-center rounded-lg border border-border bg-background text-sm text-muted-foreground">
+                <div className="flex h-[620px] items-center justify-center rounded-lg border border-border bg-background text-sm text-muted-foreground">
                   No graph entities match the current filter.
                 </div>
               ) : (
                 <div
                   ref={containerRef}
                   aria-label="Entity relationship graph canvas"
-                  className="h-[480px] w-full rounded-lg border border-border bg-background"
+                  className="h-[620px] w-full rounded-lg border border-border bg-background"
                 />
               )}
             </div>
