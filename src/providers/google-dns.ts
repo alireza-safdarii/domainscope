@@ -1,6 +1,6 @@
 import type { DnsQueryBundle, DnsRecordEntry, ProviderResult } from '@/types/intelligence';
 import { fetchJsonWithGuard } from '@/utils/http';
-import { parseIpv6Groups } from '@/utils/validation';
+import { parseIpv4Bytes, parseIpv6Groups } from '@/utils/validation';
 
 interface GoogleDnsAnswer {
   name: string;
@@ -29,6 +29,9 @@ const DNS_RECORD_TYPES: Array<{ typeName: string; typeCode: number }> = [
 const TYPE_CODE_TO_NAME = new Map<number, string>([
   ...DNS_RECORD_TYPES.map((t) => [t.typeCode, t.typeName] as const),
   [12, 'PTR'],
+  [46, 'RRSIG'],
+  [43, 'DS'],
+  [48, 'DNSKEY'],
 ]);
 
 function normalizeDnsData(raw: string, typeName: string): string {
@@ -53,18 +56,20 @@ async function queryDohRecord(
 
   if (googleRes.ok && googleRes.data) {
     const answers = googleRes.data.Answer ?? [];
-    const entries: DnsRecordEntry[] = answers.map((ans) => {
-      const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? typeName;
-      return {
-        name: ans.name.replace(/\.$/, ''),
-        type: ans.type,
-        typeName: resolvedType,
-        ttl: ans.TTL,
-        data: normalizeDnsData(ans.data, resolvedType),
-        resolver: 'Google DoH',
-        adFlag: googleRes.data?.AD,
-      };
-    });
+    const entries: DnsRecordEntry[] = answers
+      .map((ans) => {
+        const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? `TYPE${ans.type}`;
+        return {
+          name: ans.name.replace(/\.$/, ''),
+          type: ans.type,
+          typeName: resolvedType,
+          ttl: ans.TTL,
+          data: normalizeDnsData(ans.data, resolvedType),
+          resolver: 'Google DoH',
+          adFlag: googleRes.data?.AD,
+        };
+      })
+      .filter((entry) => entry.typeName === typeName);
     return { entries, adFlag: googleRes.data.AD, resolver: 'Google DoH' };
   }
 
@@ -79,18 +84,20 @@ async function queryDohRecord(
 
   if (cfRes.ok && cfRes.data) {
     const answers = cfRes.data.Answer ?? [];
-    const entries: DnsRecordEntry[] = answers.map((ans) => {
-      const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? typeName;
-      return {
-        name: ans.name.replace(/\.$/, ''),
-        type: ans.type,
-        typeName: resolvedType,
-        ttl: ans.TTL,
-        data: normalizeDnsData(ans.data, resolvedType),
-        resolver: 'Cloudflare DoH',
-        adFlag: cfRes.data?.AD,
-      };
-    });
+    const entries: DnsRecordEntry[] = answers
+      .map((ans) => {
+        const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? `TYPE${ans.type}`;
+        return {
+          name: ans.name.replace(/\.$/, ''),
+          type: ans.type,
+          typeName: resolvedType,
+          ttl: ans.TTL,
+          data: normalizeDnsData(ans.data, resolvedType),
+          resolver: 'Cloudflare DoH',
+          adFlag: cfRes.data?.AD,
+        };
+      })
+      .filter((entry) => entry.typeName === typeName);
     return { entries, adFlag: cfRes.data.AD, resolver: 'Cloudflare DoH' };
   }
 
@@ -201,7 +208,9 @@ export async function resolveHostBasic(
     queryDohRecord(hostname, 'A', signal),
     queryDohRecord(hostname, 'CNAME', signal),
   ]);
-  const ips = aRes.entries.filter((e) => e.typeName === 'A').map((e) => e.data);
+  const ips = aRes.entries
+    .filter((e) => e.typeName === 'A' && parseIpv4Bytes(e.data) !== null)
+    .map((e) => e.data);
   const cname = cnameRes.entries.find((e) => e.typeName === 'CNAME')?.data.replace(/\.$/, '');
   return {
     resolves: ips.length > 0,

@@ -80,7 +80,7 @@ export function evaluateDomainHealth(params: {
       status,
       summary,
       details: [
-        `AlienVault OTX threat pulses: ${reputation.value.otxPulseCount}`,
+        `Active threat indicators: ${pulseIndicators.length} (OTX referenced pulses: ${reputation.value.otxPulseCount})`,
         `AlienVault OTX malware samples: ${reputation.value.otxMalwareCount}`,
       ],
       distinctions: [

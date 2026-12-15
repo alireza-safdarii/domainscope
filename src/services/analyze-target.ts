@@ -13,6 +13,7 @@ import { queryMdnObservatory } from '@/providers/observatory';
 import { queryRdapDomain } from '@/providers/rdap';
 import { queryThreatAndReputation } from '@/providers/reputation';
 import { detectTechnologiesAndRelationships } from '@/providers/technology';
+import { parseIpv4Bytes, parseIpv6Groups } from '@/utils/validation';
 import type {
   CertTransparencyEntry,
   DnsQueryBundle,
@@ -88,12 +89,16 @@ export async function runDomainScopeAnalysis(
     if (obsOutcome.status === 'fulfilled') obsResult = obsOutcome.value;
   }
 
-  // Extract resolved IPv4/IPv6 addresses
+  // Extract resolved IPv4/IPv6 addresses (strictly validated)
   const resolvedIps =
     target.kind === 'domain'
       ? [
-          ...(dnsResult.value?.records.A ?? []).map((r) => r.data),
-          ...(dnsResult.value?.records.AAAA ?? []).map((r) => r.data),
+          ...(dnsResult.value?.records.A ?? [])
+            .map((r) => r.data)
+            .filter((ip) => parseIpv4Bytes(ip) !== null),
+          ...(dnsResult.value?.records.AAAA ?? [])
+            .map((r) => r.data)
+            .filter((ip) => parseIpv6Groups(ip) !== null),
         ]
       : [target.normalized];
 
