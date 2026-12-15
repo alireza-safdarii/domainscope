@@ -112,6 +112,8 @@ export async function runDomainScopeAnalysis(
         ]
       : [target.normalized];
 
+  const dohAvailable = target.kind !== 'domain' || dnsResult.status !== 'error';
+
   const [
     ipOutcome,
     repOutcome,
@@ -129,7 +131,7 @@ export async function runDomainScopeAnalysis(
     target.kind === 'domain'
       ? auditDnsSecurity(target.normalized, dnsResult.value, signal)
       : Promise.resolve(null),
-    target.kind === 'domain'
+    target.kind === 'domain' && dohAvailable
       ? analyzeTyposquats(apexDomain, signal)
       : Promise.resolve([] as TyposquatFinding[]),
     target.kind === 'domain' ? queryTrancoRank(apexDomain, signal) : Promise.resolve(null),
@@ -176,6 +178,7 @@ export async function runDomainScopeAnalysis(
       apexDomain,
       certificates: certResult.value ?? [],
       otxSubdomains: repResult.value?.passiveSubdomains ?? [],
+      skipDohResolution: !dohAvailable,
       signal,
     });
     wildcardDetected = subBundle.value?.wildcardDetected ?? null;

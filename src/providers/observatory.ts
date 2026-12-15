@@ -29,6 +29,10 @@ export async function queryMdnObservatory(
   });
 
   if (!res.ok || !res.data || res.data.error) {
+    const fallbackHttpError =
+      res.status === 422
+        ? 'MDN HTTP Observatory could not scan this host (HTTP 422 — host unreachable, non-standard HTTPS, or blocked from Mozilla scanner).'
+        : res.error;
     return {
       value: null,
       status: res.rateLimited ? 'unavailable' : 'error',
@@ -37,7 +41,8 @@ export async function queryMdnObservatory(
       timestamp,
       confidence: 'unknown',
       availability: res.rateLimited ? 'rate_limited' : 'error',
-      error: res.data?.error ?? res.error ?? 'MDN HTTP Observatory scan could not complete.',
+      error:
+        res.data?.error ?? fallbackHttpError ?? 'MDN HTTP Observatory scan could not complete.',
       evidence: [],
     };
   }

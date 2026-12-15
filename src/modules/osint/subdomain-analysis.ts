@@ -25,9 +25,10 @@ export async function analyzePassiveSubdomains(params: {
   apexDomain: string;
   certificates: CertTransparencyEntry[];
   otxSubdomains: Array<{ hostname: string; firstSeen?: string; lastSeen?: string; source: string }>;
+  skipDohResolution?: boolean;
   signal?: AbortSignal;
 }): Promise<ProviderResult<SubdomainBundle>> {
-  const { apexDomain, certificates, otxSubdomains, signal } = params;
+  const { apexDomain, certificates, otxSubdomains, skipDohResolution = false, signal } = params;
   const timestamp = new Date().toISOString();
 
   const map = new Map<string, SubdomainFinding>();
@@ -71,6 +72,25 @@ export async function analyzePassiveSubdomains(params: {
     upsert(item.hostname, item.source, item.firstSeen, item.lastSeen);
   }
 
+  const allFindings = Array.from(map.values()).sort((a, b) => a.hostname.localeCompare(b.hostname));
+
+  if (skipDohResolution) {
+    return {
+      value: {
+        findings: allFindings,
+        wildcardDetected: null,
+      },
+      status: allFindings.length > 0 ? 'partial' : 'unavailable',
+      source: 'Certificate Transparency + OTX Passive DNS',
+      timestamp,
+      confidence: allFindings.length > 0 ? 'medium' : 'unknown',
+      availability: 'available',
+      evidence: [
+        `Discovered ${allFindings.length} passive subdomain(s) without brute-forcing; live DoH resolution skipped because DoH resolvers were unreachable.`,
+      ],
+    };
+  }
+
   // Wildcard DNS check using non-brute-force random label probe
   let wildcardDetected: boolean | null = null;
   try {
@@ -80,8 +100,6 @@ export async function analyzePassiveSubdomains(params: {
   } catch {
     wildcardDetected = null;
   }
-
-  const allFindings = Array.from(map.values()).sort((a, b) => a.hostname.localeCompare(b.hostname));
 
   // Resolve up to 10 passive subdomains via DoH to verify active DNS & check dangling CNAMEs
   const toResolve = allFindings.slice(0, 10);
