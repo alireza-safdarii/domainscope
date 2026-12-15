@@ -115,6 +115,8 @@ export interface IpIntelligenceData {
   cves: string[];
   tags: string[];
   hostnames: string[];
+  coHostedDomains: Array<{ domain: string; source: string }>;
+  reverseIpStatus?: 'ok' | 'rate_limited' | 'none' | 'error';
   torRelay?: {
     running: boolean;
     isExit: boolean;

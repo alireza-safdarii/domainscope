@@ -88,6 +88,7 @@ describe('Domain Health Evaluation, Lookalikes, PQC Signing & Graph', () => {
           cves: [],
           tags: [],
           hostnames: [],
+          coHostedDomains: [],
           sources: ['RIPEstat'],
         },
       ],

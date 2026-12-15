@@ -184,6 +184,17 @@ export const DISCLOSED_PUBLIC_PROVIDERS: DisclosedProvider[] = [
     rateLimitNote: 'Public archive availability API.',
     purpose: 'Latest archived web snapshot timestamp and URL for historical context.',
   },
+  {
+    id: 'hackertarget-reverseip',
+    name: 'HackerTarget Reverse IP Lookup',
+    category: 'Co-Hosted Domains',
+    endpoint: 'https://api.hackertarget.com/reverseiplookup/',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote:
+      'Strict free daily quota (~20 requests/day per IP); falls back to Shodan InternetDB hostnames.',
+    purpose: 'Discovers other domains and virtual hosts sharing the same IP address.',
+  },
 ];
 
 export const UNAVAILABLE_PROVIDER_DISCLOSURES: ProviderUnavailableEntry[] = [

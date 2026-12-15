@@ -515,6 +515,35 @@ export function IpAndAsnSection({
                       ? `${ip.torRelay.running ? 'Active' : 'Inactive'} (${ip.torRelay.flags.join(', ') || 'Relay'})`
                       : 'Not listed as Tor relay'}
                   </p>
+                  <div className="sm:col-span-2 rounded-md border border-border bg-background/60 p-3 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-foreground">
+                        Co-Hosted Domains on {ip.ip} ({ip.coHostedDomains.length})
+                      </strong>
+                      {ip.reverseIpStatus === 'rate_limited' && (
+                        <span className="text-[11px] text-warning">
+                          HackerTarget free daily quota reached; showing Shodan/PTR hostnames
+                        </span>
+                      )}
+                    </div>
+                    {ip.coHostedDomains.length === 0 ? (
+                      <p className="text-muted-foreground">
+                        No co-hosted domains returned for this IP in queried public datasets.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {ip.coHostedDomains.map((item) => (
+                          <span
+                            key={`${item.domain}-${item.source}`}
+                            className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5"
+                            title={`Source: ${item.source}`}
+                          >
+                            <IocPivotLink target={item.domain} />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs text-muted-foreground">

@@ -1,6 +1,6 @@
 import type { HistoricalEvent, IpIntelligenceData, ProviderResult } from '@/types/intelligence';
 import { queryPtrRecord } from '@/providers/google-dns';
-import { fetchJsonWithGuard } from '@/utils/http';
+import { fetchJsonWithGuard, fetchTextWithGuard } from '@/utils/http';
 
 interface RipeNetworkInfo {
   data?: { asns?: string[]; prefix?: string };
@@ -102,15 +102,44 @@ interface RipeRoutingConsistencyResponse {
   };
 }
 
+export function parseHackerTargetReverseIp(raw: string): {
+  domains: string[];
+  status: 'ok' | 'rate_limited' | 'none' | 'error';
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { domains: [], status: 'none' };
+  if (/API count exceeded/i.test(trimmed)) {
+    return { domains: [], status: 'rate_limited' };
+  }
+  if (/No DNS A records found/i.test(trimmed)) {
+    return { domains: [], status: 'none' };
+  }
+  if (/^error\b/i.test(trimmed)) {
+    return { domains: [], status: 'error' };
+  }
+
+  const HOST_REGEX = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.[a-z]{2,}$/i;
+  const domains = Array.from(
+    new Set(
+      trimmed
+        .split(/\r?\n/)
+        .map((line) => line.trim().toLowerCase().replace(/\.$/, ''))
+        .filter((line) => HOST_REGEX.test(line)),
+    ),
+  );
+  return { domains, status: domains.length > 0 ? 'ok' : 'none' };
+}
+
 export async function querySingleIpIntelligence(
   ip: string,
   signal?: AbortSignal,
+  includeReverseIp = true,
 ): Promise<{ intel: IpIntelligenceData; routingHistory: HistoricalEvent[] }> {
   const version: 4 | 6 = ip.includes(':') ? 6 : 4;
   const sources = new Set<string>();
   const routingHistory: HistoricalEvent[] = [];
 
-  const [ptrRes, netInfoRes, geoJsRes, internetDbRes, abuseRes, onionooRes] =
+  const [ptrRes, netInfoRes, geoJsRes, internetDbRes, abuseRes, onionooRes, reverseIpRes] =
     await Promise.allSettled([
       queryPtrRecord(ip, signal),
       fetchJsonWithGuard<RipeNetworkInfo>(
@@ -133,6 +162,12 @@ export async function querySingleIpIntelligence(
         `https://onionoo.torproject.org/details?search=${encodeURIComponent(ip)}`,
         { timeoutMs: 6500, maxRetries: 0, signal },
       ),
+      includeReverseIp
+        ? fetchTextWithGuard(
+            `https://api.hackertarget.com/reverseiplookup/?q=${encodeURIComponent(ip)}`,
+            { timeoutMs: 7000, maxRetries: 0, signal },
+          )
+        : Promise.resolve({ ok: false, status: null, data: null }),
     ]);
 
   let asn: number | undefined;
@@ -355,6 +390,38 @@ export async function querySingleIpIntelligence(
     }
   }
 
+  const coHostedMap = new Map<string, string>();
+  let reverseIpStatus: IpIntelligenceData['reverseIpStatus'] = 'none';
+
+  if (reverseIpRes.status === 'fulfilled' && reverseIpRes.value.ok && reverseIpRes.value.data) {
+    const parsedRev = parseHackerTargetReverseIp(reverseIpRes.value.data);
+    reverseIpStatus = parsedRev.status;
+    if (parsedRev.domains.length > 0) {
+      sources.add('HackerTarget Reverse IP');
+      for (const d of parsedRev.domains.slice(0, 60)) {
+        coHostedMap.set(d, 'HackerTarget Reverse IP');
+      }
+    }
+  }
+
+  for (const h of hostnames) {
+    const clean = h.trim().toLowerCase().replace(/\.$/, '');
+    if (clean && !coHostedMap.has(clean)) {
+      coHostedMap.set(clean, 'Shodan InternetDB');
+    }
+  }
+  for (const ptr of reverseDns) {
+    const clean = ptr.trim().toLowerCase().replace(/\.$/, '');
+    if (clean && !coHostedMap.has(clean)) {
+      coHostedMap.set(clean, 'PTR Record');
+    }
+  }
+
+  const coHostedDomains = Array.from(coHostedMap.entries()).map(([domain, source]) => ({
+    domain,
+    source,
+  }));
+
   return {
     intel: {
       ip,
@@ -380,6 +447,8 @@ export async function querySingleIpIntelligence(
       cves,
       tags,
       hostnames,
+      coHostedDomains,
+      reverseIpStatus,
       torRelay,
       peeringDb,
       announcedPrefixCount,
@@ -415,7 +484,7 @@ export async function queryIpBundle(
   }
 
   const settled = await Promise.allSettled(
-    uniqueIps.map((ip) => querySingleIpIntelligence(ip, signal)),
+    uniqueIps.map((ip, idx) => querySingleIpIntelligence(ip, signal, idx < 3)),
   );
 
   const items: IpIntelligenceData[] = [];

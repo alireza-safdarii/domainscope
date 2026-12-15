@@ -81,17 +81,6 @@ interface OtxMalwareResponse {
   count?: number;
 }
 
-interface OtxPassiveDnsResponse {
-  passive_dns?: Array<{
-    address?: string;
-    first?: string;
-    last?: string;
-    hostname?: string;
-    record_type?: string;
-    asn?: string;
-  }>;
-}
-
 interface StopForumSpamResponse {
   success?: number;
   ip?: {
@@ -128,10 +117,9 @@ export async function queryThreatAndReputation(
 
   const primaryIp = kind === 'domain' ? resolvedIps[0] : target;
 
-  const [generalRes, malwareRes, passiveDnsRes, sfsRes, openPhishRes] = await Promise.allSettled([
+  const [generalRes, malwareRes, sfsRes, openPhishRes] = await Promise.allSettled([
     fetchJsonWithGuard<OtxGeneralResponse>(`${base}/general`, { timeoutMs: 9000, signal }),
     fetchJsonWithGuard<OtxMalwareResponse>(`${base}/malware`, { timeoutMs: 8500, signal }),
-    fetchJsonWithGuard<OtxPassiveDnsResponse>(`${base}/passive_dns`, { timeoutMs: 8500, signal }),
     primaryIp && !primaryIp.includes(':')
       ? fetchJsonWithGuard<StopForumSpamResponse>(
           `https://api.stopforumspam.org/api?ip=${encodeURIComponent(primaryIp)}&json`,
@@ -218,38 +206,6 @@ export async function queryThreatAndReputation(
         timestamp: sample.date,
         tags: ['malware-sample'],
       });
-    }
-  }
-
-  if (passiveDnsRes.status === 'fulfilled' && passiveDnsRes.value.ok && passiveDnsRes.value.data) {
-    const rows = passiveDnsRes.value.data.passive_dns ?? [];
-    const seenSub = new Set<string>();
-    for (const row of rows.slice(0, 40)) {
-      if (row.first && row.address) {
-        passiveDnsHistory.push({
-          category: 'Passive DNS',
-          timestamp: row.first,
-          summary: `${row.hostname ?? target} → ${row.address} (${row.record_type ?? 'DNS'})`,
-          details: row.last
-            ? `Historical observation window: ${row.first} to ${row.last}`
-            : undefined,
-          source: 'AlienVault OTX Passive DNS',
-        });
-      }
-      if (
-        kind === 'domain' &&
-        row.hostname &&
-        row.hostname.toLowerCase().endsWith(`.${target}`) &&
-        !seenSub.has(row.hostname.toLowerCase())
-      ) {
-        seenSub.add(row.hostname.toLowerCase());
-        passiveSubdomains.push({
-          hostname: row.hostname.toLowerCase(),
-          firstSeen: row.first,
-          lastSeen: row.last,
-          source: 'AlienVault OTX Passive DNS',
-        });
-      }
     }
   }
 

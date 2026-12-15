@@ -4,6 +4,7 @@ import {
   queryTrancoRank,
   queryWaybackSnapshot,
 } from '@/providers/enrichment';
+import { parseHackerTargetReverseIp } from '@/providers/ip-asn';
 import { checkOpenPhishFeed, clearOpenPhishCache } from '@/providers/reputation';
 
 function requestUrlToString(input: RequestInfo | URL): string {
@@ -106,5 +107,21 @@ describe('Additional Keyless CORS Providers', () => {
     expect(enriched['CVE-2024-3094']?.epssScore).toBeCloseTo(0.75123, 4);
     expect(enriched['CVE-2024-3094']?.summary).toBe('XZ Utils backdoor');
     expect(enriched['CVE-2024-3094']?.cvss).toBe(10.0);
+  });
+
+  it('parses HackerTarget reverse IP results and handles rate-limit / empty responses safely', () => {
+    const ok = parseHackerTargetReverseIp('iana.com\niana.net\niana.org\nrs.iana.org\n');
+    expect(ok.status).toBe('ok');
+    expect(ok.domains).toEqual(['iana.com', 'iana.net', 'iana.org', 'rs.iana.org']);
+
+    const limited = parseHackerTargetReverseIp(
+      'API count exceeded - Increase Quota with Membership',
+    );
+    expect(limited.status).toBe('rate_limited');
+    expect(limited.domains).toEqual([]);
+
+    const empty = parseHackerTargetReverseIp('No DNS A records found for 192.0.2.1');
+    expect(empty.status).toBe('none');
+    expect(empty.domains).toEqual([]);
   });
 });

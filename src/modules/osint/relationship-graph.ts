@@ -140,6 +140,30 @@ export function buildRelationshipGraph(params: {
       });
     }
 
+    // Co-hosted domains discovered via Reverse IP / InternetDB (limit 8 per IP for readability)
+    for (const co of ip.coHostedDomains
+      .filter((item) => item.domain !== target.normalized)
+      .slice(0, 8)) {
+      const coId = `domain:${co.domain}`;
+      addNode({
+        id: coId,
+        label: co.domain,
+        type: 'domain',
+        source: co.source,
+        confidence: 'medium',
+        evidence: [`Co-hosted / associated with IP ${ip.ip} via ${co.source}`],
+      });
+      addEdge({
+        id: `e:${ipId}->${coId}`,
+        source: ipId,
+        target: coId,
+        relationship: 'HOSTS_DOMAIN',
+        evidence: `${co.source} observed ${co.domain} on ${ip.ip}`,
+        confidence: 'medium',
+        providerSource: co.source,
+      });
+    }
+
     if (ip.asn) {
       const asnId = `asn:${ip.asn}`;
       addNode({
