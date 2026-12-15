@@ -8,6 +8,7 @@ import type {
   ProviderResult,
   TargetKind,
   ThreatFinding,
+  TrancoRankInfo,
 } from '@/types/intelligence';
 import type { EmailAnalysisResult } from '@/modules/osint/email-analysis';
 import type { ReputationBundle } from '@/providers/reputation';
@@ -21,8 +22,10 @@ export function evaluateDomainHealth(params: {
   ips: ProviderResult<IpIntelligenceData[]>;
   reputation: ProviderResult<ReputationBundle>;
   email: EmailAnalysisResult | null;
+  trancoRank?: TrancoRankInfo | null;
 }): HealthIndicator[] {
-  const { kind, targetName, dns, certificates, observatory, ips, reputation, email } = params;
+  const { kind, targetName, dns, certificates, observatory, ips, reputation, email, trancoRank } =
+    params;
 
   // 1. Domain Reputation
   const domainRep = ((): HealthIndicator => {
@@ -82,6 +85,11 @@ export function evaluateDomainHealth(params: {
       details: [
         `Active threat indicators: ${pulseIndicators.length} (OTX referenced pulses: ${reputation.value.otxPulseCount})`,
         `AlienVault OTX malware samples: ${reputation.value.otxMalwareCount}`,
+        ...(trancoRank
+          ? [
+              `Tranco Research Rank: #${trancoRank.latestRank.toLocaleString()} (${trancoRank.latestDate})`,
+            ]
+          : []),
       ],
       distinctions: [
         'Domain reputation is distinct from IP reputation; shared hosting or CDN IPs may carry unrelated reports.',

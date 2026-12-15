@@ -9,6 +9,11 @@ import { detectPassiveOriginExposure } from '@/modules/osint/origin-exposure';
 import { buildRelationshipGraph } from '@/modules/osint/relationship-graph';
 import { analyzePassiveSubdomains, type SubdomainBundle } from '@/modules/osint/subdomain-analysis';
 import { analyzeTyposquats } from '@/modules/osint/typosquat-analysis';
+import {
+  enrichCvesWithEpssAndCircl,
+  queryTrancoRank,
+  queryWaybackSnapshot,
+} from '@/providers/enrichment';
 import { queryCertificateTransparency } from '@/providers/crt-sh';
 import { queryAllDomainDns } from '@/providers/google-dns';
 import { queryIpBundle } from '@/providers/ip-asn';
@@ -18,6 +23,7 @@ import { queryThreatAndReputation } from '@/providers/reputation';
 import { detectTechnologiesAndRelationships } from '@/providers/technology';
 import type {
   CertTransparencyEntry,
+  CveEnrichmentInfo,
   DnsAuditResult,
   DnsQueryBundle,
   DomainScopeAnalysis,
@@ -27,6 +33,7 @@ import type {
   RdapDomainData,
   SubdomainFinding,
   ThreatFinding,
+  TrancoRankInfo,
   TyposquatFinding,
   ValidatedTarget,
 } from '@/types/intelligence';
@@ -105,20 +112,31 @@ export async function runDomainScopeAnalysis(
         ]
       : [target.normalized];
 
-  const [ipOutcome, repOutcome, emailOutcome, dnsAuditOutcome, typosquatOutcome] =
-    await Promise.allSettled([
-      queryIpBundle(resolvedIps, signal),
-      queryThreatAndReputation(target.normalized, target.kind, resolvedIps, signal),
-      target.kind === 'domain'
-        ? analyzeEmailInfrastructure(target.normalized, dnsResult.value, signal)
-        : Promise.resolve(null),
-      target.kind === 'domain'
-        ? auditDnsSecurity(target.normalized, dnsResult.value, signal)
-        : Promise.resolve(null),
-      target.kind === 'domain'
-        ? analyzeTyposquats(apexDomain, signal)
-        : Promise.resolve([] as TyposquatFinding[]),
-    ]);
+  const [
+    ipOutcome,
+    repOutcome,
+    emailOutcome,
+    dnsAuditOutcome,
+    typosquatOutcome,
+    trancoOutcome,
+    waybackOutcome,
+  ] = await Promise.allSettled([
+    queryIpBundle(resolvedIps, signal),
+    queryThreatAndReputation(target.normalized, target.kind, resolvedIps, signal),
+    target.kind === 'domain'
+      ? analyzeEmailInfrastructure(target.normalized, dnsResult.value, signal)
+      : Promise.resolve(null),
+    target.kind === 'domain'
+      ? auditDnsSecurity(target.normalized, dnsResult.value, signal)
+      : Promise.resolve(null),
+    target.kind === 'domain'
+      ? analyzeTyposquats(apexDomain, signal)
+      : Promise.resolve([] as TyposquatFinding[]),
+    target.kind === 'domain' ? queryTrancoRank(apexDomain, signal) : Promise.resolve(null),
+    target.kind === 'domain'
+      ? queryWaybackSnapshot(target.normalized, signal)
+      : Promise.resolve(null),
+  ]);
 
   const ipBundle =
     ipOutcome.status === 'fulfilled'
@@ -142,6 +160,10 @@ export async function runDomainScopeAnalysis(
     dnsAuditOutcome.status === 'fulfilled' ? dnsAuditOutcome.value : null;
   const typosquats: TyposquatFinding[] =
     typosquatOutcome.status === 'fulfilled' ? typosquatOutcome.value : [];
+  const trancoRank: TrancoRankInfo | null =
+    trancoOutcome.status === 'fulfilled' ? trancoOutcome.value : null;
+  const waybackEvent: HistoricalEvent | null =
+    waybackOutcome.status === 'fulfilled' ? waybackOutcome.value : null;
 
   let subdomainResult: ProviderResult<SubdomainFinding[]> = emptyProviderResult(
     'CT + OTX Passive DNS',
@@ -174,16 +196,39 @@ export async function runDomainScopeAnalysis(
     observatory: obsResult.value,
   });
 
+  const allCves = Array.from(new Set(ipItems.flatMap((i) => i.cves)));
+  const cveEnrichments: Record<string, CveEnrichmentInfo> =
+    allCves.length > 0 ? await enrichCvesWithEpssAndCircl(allCves, signal).catch(() => ({})) : {};
+
   const threatsList: ThreatFinding[] = [...(repResult.value?.findings ?? [])];
   for (const ip of ipItems) {
+    if (ip.torRelay?.running) {
+      threatsList.push({
+        id: `tor-${ip.ip}`,
+        category: 'malicious_ip',
+        classification: 'indicator',
+        title: `Tor ${ip.torRelay.isExit ? 'Exit Node' : 'Relay'} Observed (${ip.ip})`,
+        description: `Tor Project Onionoo reports ${ip.ip} as an active Tor relay${ip.torRelay.nickname ? ` (${ip.torRelay.nickname})` : ''}. Flags: ${ip.torRelay.flags.join(', ') || 'Running'}.`,
+        source: 'Tor Project Onionoo',
+        referenceUrl: `https://metrics.torproject.org/rs.html#search/${encodeURIComponent(ip.ip)}`,
+        tags: ['tor', ...(ip.torRelay.isExit ? ['exit-node'] : ['relay'])],
+      });
+    }
     for (const cve of ip.cves.slice(0, 10)) {
+      const enr = cveEnrichments[cve];
+      const epssText =
+        enr?.epssScore !== undefined
+          ? ` EPSS exploitation probability: ${(enr.epssScore * 100).toFixed(2)}% (percentile ${((enr.epssPercentile ?? 0) * 100).toFixed(1)}%).`
+          : '';
+      const summaryText = enr?.summary ? ` ${enr.summary}` : '';
       threatsList.push({
         id: `cve-${ip.ip}-${cve}`,
         category: 'vulnerability',
         classification: 'indicator',
         title: `${cve} on ${ip.ip}`,
-        description: `Passively correlated vulnerability identifier from Shodan InternetDB for ${ip.ip}; verify applicability via authenticated patch checks.`,
-        source: 'Shodan InternetDB',
+        description: `Passively correlated vulnerability identifier from Shodan InternetDB for ${ip.ip}.${epssText}${summaryText}`,
+        source:
+          enr?.epssScore !== undefined ? 'Shodan InternetDB + FIRST EPSS' : 'Shodan InternetDB',
         referenceUrl: `https://nvd.nist.gov/vuln/detail/${cve}`,
         tags: ['cve', 'passive'],
       });
@@ -203,6 +248,7 @@ export async function runDomainScopeAnalysis(
   };
 
   const historicalEvents: HistoricalEvent[] = [
+    ...(waybackEvent ? [waybackEvent] : []),
     ...ipBundle.routingHistory,
     ...(repResult.value?.passiveDnsHistory ?? []),
     ...certs.slice(0, 20).map((c) => ({
@@ -290,6 +336,7 @@ export async function runDomainScopeAnalysis(
     ips: ipBundle.result,
     reputation: repResult,
     email: emailAnalysis,
+    trancoRank,
   });
 
   const graph = buildRelationshipGraph({
@@ -357,6 +404,8 @@ export async function runDomainScopeAnalysis(
       typosquats,
       dnsAudit,
       pqcReadiness,
+      trancoRank,
+      cveEnrichments,
       graph,
       unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
       sourcesUsed,

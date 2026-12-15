@@ -77,6 +77,13 @@ export function RegistrationSection({ analysis }: { analysis: DomainScopeAnalysi
                     ? 'Unsigned'
                     : 'Unknown'}
               </p>
+              {analysis.trancoRank && (
+                <p>
+                  <span className="text-muted-foreground">Tranco Research Rank:</span> #
+                  {analysis.trancoRank.latestRank.toLocaleString()} (
+                  {analysis.trancoRank.latestDate})
+                </p>
+              )}
             </div>
             <div className="space-y-3 rounded-lg border border-border bg-surface p-4">
               <div>
@@ -476,6 +483,11 @@ export function IpAndAsnSection({
                       RPKI: {ip.rpkiStatus}
                     </Badge>
                   )}
+                  {ip.torRelay?.running && (
+                    <Badge variant={ip.torRelay.isExit ? 'warning' : 'accent'}>
+                      Tor {ip.torRelay.isExit ? 'Exit Node' : 'Relay'}
+                    </Badge>
+                  )}
                 </div>
               </div>
 
@@ -496,6 +508,12 @@ export function IpAndAsnSection({
                   <p>
                     <strong className="text-foreground">Passive Ports (InternetDB):</strong>{' '}
                     {ip.openPorts.length > 0 ? ip.openPorts.join(', ') : 'None indexed'}
+                  </p>
+                  <p>
+                    <strong className="text-foreground">Tor Onionoo Status:</strong>{' '}
+                    {ip.torRelay
+                      ? `${ip.torRelay.running ? 'Active' : 'Inactive'} (${ip.torRelay.flags.join(', ') || 'Relay'})`
+                      : 'Not listed as Tor relay'}
                   </p>
                 </div>
               ) : (
@@ -520,6 +538,29 @@ export function IpAndAsnSection({
                     <strong className="text-foreground">Abuse Contacts:</strong>{' '}
                     {ip.abuseContacts.length > 0 ? ip.abuseContacts.join(', ') : 'Unknown'}
                   </p>
+                  {ip.announcedPrefixCount !== undefined && (
+                    <p>
+                      <strong className="text-foreground">Announced Prefixes (RIPEstat):</strong>{' '}
+                      {ip.announcedPrefixCount}
+                      {ip.announcedPrefixesSample && ip.announcedPrefixesSample.length > 0
+                        ? ` (${ip.announcedPrefixesSample.slice(0, 3).join(', ')})`
+                        : ''}
+                    </p>
+                  )}
+                  {ip.routingConsistencyOk !== null && ip.routingConsistencyOk !== undefined && (
+                    <p>
+                      <strong className="text-foreground">IRR / BGP Consistency:</strong>{' '}
+                      {ip.routingConsistencyOk ? 'Consistent' : 'Mismatch observed'}
+                    </p>
+                  )}
+                  {ip.peeringDb && (
+                    <p className="sm:col-span-2">
+                      <strong className="text-foreground">PeeringDB:</strong>{' '}
+                      {[ip.peeringDb.infoType, ip.peeringDb.infoTraffic, ip.peeringDb.policyGeneral]
+                        .filter(Boolean)
+                        .join(' • ') || ip.peeringDb.name}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -930,7 +971,19 @@ export function ExposureSection({ analysis }: { analysis: DomainScopeAnalysis })
                     {svc.ip}:{svc.port}
                   </p>
                   {svc.cves.length > 0 && (
-                    <p className="text-warning mt-1">CVEs: {svc.cves.slice(0, 6).join(', ')}</p>
+                    <div className="mt-1 space-y-0.5 text-warning">
+                      {svc.cves.slice(0, 6).map((cve) => {
+                        const enr = analysis.cveEnrichments[cve];
+                        return (
+                          <p key={cve}>
+                            {cve}
+                            {enr?.epssScore !== undefined
+                              ? ` (EPSS ${(enr.epssScore * 100).toFixed(2)}%)`
+                              : ''}
+                          </p>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
               ))}
@@ -981,8 +1034,22 @@ export function HistoricalSection({ analysis }: { analysis: DomainScopeAnalysis 
                   </span>
                 </div>
                 <p className="mt-1.5 text-foreground font-medium">{ev.summary}</p>
-                {ev.details && <p className="mt-0.5 text-muted-foreground">{ev.details}</p>}
-                <p className="mt-1 text-[11px] text-muted-foreground">Source: {ev.source}</p>
+                {ev.details && (
+                  <p className="mt-0.5 text-muted-foreground break-all">{ev.details}</p>
+                )}
+                <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>Source: {ev.source}</span>
+                  {ev.referenceUrl && (
+                    <a
+                      href={ev.referenceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-accent hover:underline"
+                    >
+                      Snapshot <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
               </div>
             ))}
           </div>

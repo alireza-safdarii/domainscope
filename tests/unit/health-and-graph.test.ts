@@ -149,6 +149,8 @@ describe('Domain Health Evaluation, Lookalikes, PQC Signing & Graph', () => {
         clientReportSigning: 'ML-DSA-65 + SHA3-512',
         notes: [],
       },
+      trancoRank: null,
+      cveEnrichments: {},
       graph: { nodes: [], edges: [] },
       unavailableProviders: [],
       sourcesUsed: [],

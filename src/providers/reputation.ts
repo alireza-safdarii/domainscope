@@ -4,7 +4,59 @@ import type {
   TargetKind,
   ThreatFinding,
 } from '@/types/intelligence';
-import { fetchJsonWithGuard } from '@/utils/http';
+import { fetchJsonWithGuard, fetchTextWithGuard } from '@/utils/http';
+
+const OPENPHISH_FEED_URL =
+  'https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt';
+
+let cachedOpenPhishHosts: { expiresAt: number; urlsByHost: Map<string, string[]> } | null = null;
+
+export function clearOpenPhishCache(): void {
+  cachedOpenPhishHosts = null;
+}
+
+export async function checkOpenPhishFeed(
+  targetDomain: string,
+  signal?: AbortSignal,
+): Promise<{ matchedUrls: string[]; checked: boolean }> {
+  const now = Date.now();
+  if (!cachedOpenPhishHosts || cachedOpenPhishHosts.expiresAt <= now) {
+    const res = await fetchTextWithGuard(OPENPHISH_FEED_URL, {
+      timeoutMs: 6500,
+      maxRetries: 0,
+      signal,
+    });
+    if (!res.ok || !res.data) {
+      return { matchedUrls: [], checked: false };
+    }
+    const map = new Map<string, string[]>();
+    for (const rawLine of res.data.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const host = new URL(line).hostname.toLowerCase();
+        const existing = map.get(host);
+        if (existing) {
+          if (existing.length < 5) existing.push(line);
+        } else {
+          map.set(host, [line]);
+        }
+      } catch {
+        // Ignore malformed URLs in public feed
+      }
+    }
+    cachedOpenPhishHosts = { expiresAt: now + 5 * 60 * 1000, urlsByHost: map };
+  }
+
+  const matchedUrls: string[] = [];
+  const lower = targetDomain.toLowerCase();
+  for (const [host, urls] of cachedOpenPhishHosts.urlsByHost.entries()) {
+    if (host === lower || host.endsWith(`.${lower}`)) {
+      matchedUrls.push(...urls);
+    }
+  }
+  return { matchedUrls: matchedUrls.slice(0, 10), checked: true };
+}
 
 interface OtxPulse {
   id: string;
@@ -76,7 +128,7 @@ export async function queryThreatAndReputation(
 
   const primaryIp = kind === 'domain' ? resolvedIps[0] : target;
 
-  const [generalRes, malwareRes, passiveDnsRes, sfsRes] = await Promise.allSettled([
+  const [generalRes, malwareRes, passiveDnsRes, sfsRes, openPhishRes] = await Promise.allSettled([
     fetchJsonWithGuard<OtxGeneralResponse>(`${base}/general`, { timeoutMs: 9000, signal }),
     fetchJsonWithGuard<OtxMalwareResponse>(`${base}/malware`, { timeoutMs: 8500, signal }),
     fetchJsonWithGuard<OtxPassiveDnsResponse>(`${base}/passive_dns`, { timeoutMs: 8500, signal }),
@@ -91,6 +143,9 @@ export async function queryThreatAndReputation(
           data: null,
           error: 'IPv4 not available for StopForumSpam.',
         }),
+    kind === 'domain'
+      ? checkOpenPhishFeed(target, signal)
+      : Promise.resolve({ matchedUrls: [] as string[], checked: false }),
   ]);
 
   const findings: ThreatFinding[] = [];
@@ -212,6 +267,22 @@ export async function queryThreatAndReputation(
         source: 'StopForumSpam',
         timestamp: sfs.lastseen,
         tags: ['abuse', 'spam'],
+      });
+    }
+  }
+
+  if (openPhishRes.status === 'fulfilled' && openPhishRes.value.checked) {
+    sources.push('OpenPhish Public Feed');
+    for (const url of openPhishRes.value.matchedUrls) {
+      findings.push({
+        id: `openphish-${url.slice(0, 48)}`,
+        category: 'phishing',
+        classification: 'confirmed',
+        title: 'Active Phishing URL in OpenPhish Feed',
+        description: `URL ${url} matched in the live OpenPhish public feed.`,
+        source: 'OpenPhish Public Feed',
+        referenceUrl: 'https://openphish.com/',
+        tags: ['phishing', 'openphish'],
       });
     }
   }

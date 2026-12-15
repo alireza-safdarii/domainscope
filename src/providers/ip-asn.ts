@@ -69,6 +69,39 @@ interface InternetDbResponse {
   vulns?: string[];
 }
 
+interface OnionooResponse {
+  relays?: Array<{
+    nickname?: string;
+    running?: boolean;
+    flags?: string[];
+    exit_probability?: number;
+  }>;
+}
+
+interface PeeringDbResponse {
+  data?: Array<{
+    name?: string;
+    info_type?: string;
+    info_traffic?: string;
+    info_scope?: string;
+    looking_glass?: string;
+    policy_general?: string;
+  }>;
+}
+
+interface RipeAnnouncedPrefixesResponse {
+  data?: {
+    prefixes?: Array<{ prefix?: string }>;
+  };
+}
+
+interface RipeRoutingConsistencyResponse {
+  data?: {
+    exports?: Array<{ in_bgp?: boolean; in_whois?: boolean }>;
+    prefixes?: Array<{ in_bgp?: boolean; in_whois?: boolean }>;
+  };
+}
+
 export async function querySingleIpIntelligence(
   ip: string,
   signal?: AbortSignal,
@@ -77,25 +110,30 @@ export async function querySingleIpIntelligence(
   const sources = new Set<string>();
   const routingHistory: HistoricalEvent[] = [];
 
-  const [ptrRes, netInfoRes, geoJsRes, internetDbRes, abuseRes] = await Promise.allSettled([
-    queryPtrRecord(ip, signal),
-    fetchJsonWithGuard<RipeNetworkInfo>(
-      `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
-      { timeoutMs: 7500, signal },
-    ),
-    fetchJsonWithGuard<GeoJsResponse>(
-      `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
-      { timeoutMs: 7000, signal },
-    ),
-    fetchJsonWithGuard<InternetDbResponse>(
-      `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
-      { timeoutMs: 7000, maxRetries: 0, signal },
-    ),
-    fetchJsonWithGuard<RipeAbuseContact>(
-      `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
-      { timeoutMs: 7500, signal },
-    ),
-  ]);
+  const [ptrRes, netInfoRes, geoJsRes, internetDbRes, abuseRes, onionooRes] =
+    await Promise.allSettled([
+      queryPtrRecord(ip, signal),
+      fetchJsonWithGuard<RipeNetworkInfo>(
+        `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
+        { timeoutMs: 7500, signal },
+      ),
+      fetchJsonWithGuard<GeoJsResponse>(
+        `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
+        { timeoutMs: 7000, signal },
+      ),
+      fetchJsonWithGuard<InternetDbResponse>(
+        `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
+        { timeoutMs: 7000, maxRetries: 0, signal },
+      ),
+      fetchJsonWithGuard<RipeAbuseContact>(
+        `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
+        { timeoutMs: 7500, signal },
+      ),
+      fetchJsonWithGuard<OnionooResponse>(
+        `https://onionoo.torproject.org/details?search=${encodeURIComponent(ip)}`,
+        { timeoutMs: 6500, maxRetries: 0, signal },
+      ),
+    ]);
 
   let asn: number | undefined;
   let prefix: string | undefined;
@@ -152,26 +190,44 @@ export async function querySingleIpIntelligence(
   let asnName: string | undefined;
   let rpkiStatus: IpIntelligenceData['rpkiStatus'];
   let bgpAnnounced: boolean | null = null;
+  let peeringDb: IpIntelligenceData['peeringDb'];
+  let announcedPrefixCount: number | undefined;
+  let announcedPrefixesSample: string[] | undefined;
+  let routingConsistencyOk: boolean | null = null;
 
   if (asn && prefix) {
-    const [rpkiRes, asRes, routingRes, histRes] = await Promise.allSettled([
-      fetchJsonWithGuard<RipeRpki>(
-        `https://stat.ripe.net/data/rpki-validation/data.json?resource=${asn}&prefix=${encodeURIComponent(prefix)}`,
-        { timeoutMs: 7000, signal },
-      ),
-      fetchJsonWithGuard<RipeAsOverview>(
-        `https://stat.ripe.net/data/as-overview/data.json?resource=AS${asn}`,
-        { timeoutMs: 7000, signal },
-      ),
-      fetchJsonWithGuard<RipeRoutingStatus>(
-        `https://stat.ripe.net/data/routing-status/data.json?resource=${encodeURIComponent(prefix)}`,
-        { timeoutMs: 7000, signal },
-      ),
-      fetchJsonWithGuard<RipeRoutingHistory>(
-        `https://stat.ripe.net/data/routing-history/data.json?resource=${encodeURIComponent(prefix)}`,
-        { timeoutMs: 7500, signal },
-      ),
-    ]);
+    const [rpkiRes, asRes, routingRes, histRes, peeringDbRes, announcedRes, consistencyRes] =
+      await Promise.allSettled([
+        fetchJsonWithGuard<RipeRpki>(
+          `https://stat.ripe.net/data/rpki-validation/data.json?resource=${asn}&prefix=${encodeURIComponent(prefix)}`,
+          { timeoutMs: 7000, signal },
+        ),
+        fetchJsonWithGuard<RipeAsOverview>(
+          `https://stat.ripe.net/data/as-overview/data.json?resource=AS${asn}`,
+          { timeoutMs: 7000, signal },
+        ),
+        fetchJsonWithGuard<RipeRoutingStatus>(
+          `https://stat.ripe.net/data/routing-status/data.json?resource=${encodeURIComponent(prefix)}`,
+          { timeoutMs: 7000, signal },
+        ),
+        fetchJsonWithGuard<RipeRoutingHistory>(
+          `https://stat.ripe.net/data/routing-history/data.json?resource=${encodeURIComponent(prefix)}`,
+          { timeoutMs: 7500, signal },
+        ),
+        fetchJsonWithGuard<PeeringDbResponse>(`https://www.peeringdb.com/api/net?asn=${asn}`, {
+          timeoutMs: 6500,
+          maxRetries: 0,
+          signal,
+        }),
+        fetchJsonWithGuard<RipeAnnouncedPrefixesResponse>(
+          `https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS${asn}`,
+          { timeoutMs: 6500, maxRetries: 0, signal },
+        ),
+        fetchJsonWithGuard<RipeRoutingConsistencyResponse>(
+          `https://stat.ripe.net/data/as-routing-consistency/data.json?resource=AS${asn}`,
+          { timeoutMs: 6500, maxRetries: 0, signal },
+        ),
+      ]);
 
     if (rpkiRes.status === 'fulfilled' && rpkiRes.value.ok && rpkiRes.value.data?.data?.status) {
       sources.add('RIPEstat RPKI');
@@ -216,6 +272,46 @@ export async function querySingleIpIntelligence(
         }
       }
     }
+
+    if (
+      peeringDbRes.status === 'fulfilled' &&
+      peeringDbRes.value.ok &&
+      peeringDbRes.value.data?.data?.[0]
+    ) {
+      sources.add('PeeringDB');
+      const p = peeringDbRes.value.data.data[0];
+      peeringDb = {
+        name: p.name,
+        infoType: p.info_type || undefined,
+        infoTraffic: p.info_traffic || undefined,
+        infoScope: p.info_scope || undefined,
+        lookingGlass: p.looking_glass || undefined,
+        policyGeneral: p.policy_general || undefined,
+      };
+    }
+
+    if (
+      announcedRes.status === 'fulfilled' &&
+      announcedRes.value.ok &&
+      announcedRes.value.data?.data?.prefixes
+    ) {
+      const list = announcedRes.value.data.data.prefixes
+        .map((x) => x.prefix)
+        .filter((x): x is string => Boolean(x));
+      announcedPrefixCount = list.length;
+      announcedPrefixesSample = list.slice(0, 6);
+    }
+
+    if (
+      consistencyRes.status === 'fulfilled' &&
+      consistencyRes.value.ok &&
+      consistencyRes.value.data?.data?.prefixes
+    ) {
+      const items = consistencyRes.value.data.data.prefixes;
+      if (items.length > 0) {
+        routingConsistencyOk = items.every((p) => p.in_bgp === p.in_whois || p.in_whois);
+      }
+    }
   }
 
   let openPorts: number[] = [];
@@ -244,6 +340,21 @@ export async function querySingleIpIntelligence(
 
   const rir: string | undefined = undefined;
 
+  let torRelay: IpIntelligenceData['torRelay'];
+  if (onionooRes.status === 'fulfilled' && onionooRes.value.ok && onionooRes.value.data?.relays) {
+    sources.add('Tor Onionoo');
+    const relay = onionooRes.value.data.relays[0];
+    if (relay) {
+      const flags = relay.flags ?? [];
+      torRelay = {
+        running: Boolean(relay.running),
+        isExit: flags.includes('Exit') || (relay.exit_probability ?? 0) > 0,
+        flags,
+        nickname: relay.nickname,
+      };
+    }
+  }
+
   return {
     intel: {
       ip,
@@ -269,6 +380,11 @@ export async function querySingleIpIntelligence(
       cves,
       tags,
       hostnames,
+      torRelay,
+      peeringDb,
+      announcedPrefixCount,
+      announcedPrefixesSample,
+      routingConsistencyOk,
       sources: Array.from(sources),
     },
     routingHistory,

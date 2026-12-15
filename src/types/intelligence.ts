@@ -115,6 +115,23 @@ export interface IpIntelligenceData {
   cves: string[];
   tags: string[];
   hostnames: string[];
+  torRelay?: {
+    running: boolean;
+    isExit: boolean;
+    flags: string[];
+    nickname?: string;
+  };
+  peeringDb?: {
+    name?: string;
+    infoType?: string;
+    infoTraffic?: string;
+    infoScope?: string;
+    lookingGlass?: string;
+    policyGeneral?: string;
+  };
+  announcedPrefixCount?: number;
+  announcedPrefixesSample?: string[];
+  routingConsistencyOk?: boolean | null;
   sources: string[];
 }
 
@@ -180,11 +197,26 @@ export interface ExternalRelationship {
 }
 
 export interface HistoricalEvent {
-  category: 'Certificate' | 'Passive DNS' | 'BGP Routing' | 'Registration';
+  category: 'Certificate' | 'Passive DNS' | 'BGP Routing' | 'Registration' | 'Archive';
   timestamp: string;
   summary: string;
   details?: string;
+  referenceUrl?: string;
   source: string;
+}
+
+export interface TrancoRankInfo {
+  latestRank: number;
+  latestDate: string;
+  historyCount: number;
+}
+
+export interface CveEnrichmentInfo {
+  cve: string;
+  epssScore?: number;
+  epssPercentile?: number;
+  summary?: string;
+  cvss?: number;
 }
 
 export interface HealthIndicator {
@@ -265,6 +297,8 @@ export interface DomainScopeAnalysis {
   typosquats: TyposquatFinding[];
   dnsAudit: DnsAuditResult | null;
   pqcReadiness: PqcReadinessAssessment;
+  trancoRank: TrancoRankInfo | null;
+  cveEnrichments: Record<string, CveEnrichmentInfo>;
   graph: {
     nodes: GraphNodeData[];
     edges: GraphEdgeData[];

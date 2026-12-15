@@ -20,6 +20,7 @@ export default defineConfig({
           query: ['@tanstack/react-query'],
           graph: ['cytoscape'],
           icons: ['lucide-react'],
+          ui: ['@radix-ui/react-dialog', '@radix-ui/react-tabs', '@radix-ui/react-tooltip', '@radix-ui/react-slot'],
           domain: ['tldts', '@noble/hashes', '@noble/post-quantum'],
         },
       },
