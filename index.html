@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="DomainScope — Serverless Domain Health & OSINT Intelligence Platform. Explore domain health, infrastructure, reputation, and publicly available security intelligence."
+    />
+    <meta name="theme-color" content="#0B0F19" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>DomainScope — Serverless Domain Health &amp; OSINT Intelligence</title>
+    <script>
+      (function () {
+        var redirect = sessionStorage.getItem('domainscope_spa_redirect');
+        if (redirect) {
+          sessionStorage.removeItem('domainscope_spa_redirect');
+          if (redirect.startsWith('/') && !redirect.startsWith('//')) {
+            window.history.replaceState(null, '', redirect);
+          }
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-background text-foreground antialiased selection:bg-accent/30 selection:text-foreground">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

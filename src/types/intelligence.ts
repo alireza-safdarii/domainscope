@@ -1,0 +1,270 @@
+export type TargetKind = 'domain' | 'ipv4' | 'ipv6';
+
+export type HealthStatus = 'Clean' | 'Warning' | 'Problem' | 'Unknown';
+
+export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'unknown';
+
+export type ProviderAvailability =
+  | 'available'
+  | 'rate_limited'
+  | 'unavailable_key_required'
+  | 'unavailable_cors_blocked'
+  | 'unavailable_browser_limitation'
+  | 'error';
+
+export type ProviderResponseStatus = 'ok' | 'partial' | 'unavailable' | 'error';
+
+export interface ProviderResult<T> {
+  value: T | null;
+  status: ProviderResponseStatus;
+  source: string;
+  sourceUrl?: string;
+  timestamp: string;
+  confidence: ConfidenceLevel;
+  availability: ProviderAvailability;
+  error?: string;
+  evidence: string[];
+}
+
+export interface ValidatedTarget {
+  raw: string;
+  normalized: string;
+  kind: TargetKind;
+  apexDomain?: string;
+  subdomain?: string;
+  isSubdomain?: boolean;
+}
+
+export interface DnsRecordEntry {
+  name: string;
+  type: number;
+  typeName: string;
+  ttl: number;
+  data: string;
+  resolver: string;
+  adFlag?: boolean;
+}
+
+export interface DnsQueryBundle {
+  records: Record<string, DnsRecordEntry[]>;
+  dnssecValidated: boolean | null;
+  resolversUsed: string[];
+  errors: Record<string, string>;
+}
+
+export interface RdapDomainData {
+  ldhName?: string;
+  handle?: string;
+  registrar?: string;
+  registrarIanaId?: string;
+  registrationDate?: string;
+  expirationDate?: string;
+  updatedDate?: string;
+  statuses: string[];
+  nameservers: string[];
+  dnssecSigned?: boolean;
+  publicContacts: Array<{ role: string; name?: string; organization?: string }>;
+  rdapUrl?: string;
+}
+
+export interface CertTransparencyEntry {
+  id: string;
+  issuerName: string;
+  commonName?: string;
+  dnsNames: string[];
+  notBefore?: string;
+  notAfter?: string;
+  serialNumber?: string;
+  sha256Fingerprint?: string;
+  isWildcard: boolean;
+  source: string;
+}
+
+export interface SubdomainFinding {
+  hostname: string;
+  source: string;
+  firstSeen?: string;
+  lastSeen?: string;
+  resolves?: boolean | null;
+  resolvedIps: string[];
+  cnameTarget?: string;
+  danglingIndicator?: string;
+}
+
+export interface IpIntelligenceData {
+  ip: string;
+  version: 4 | 6;
+  reverseDns: string[];
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  latitude?: number;
+  longitude?: number;
+  isp?: string;
+  organization?: string;
+  asn?: number;
+  asnName?: string;
+  prefix?: string;
+  rir?: string;
+  abuseContacts: string[];
+  rpkiStatus?: 'valid' | 'invalid' | 'unknown' | 'not_found';
+  bgpAnnounced?: boolean | null;
+  openPorts: number[];
+  cpes: string[];
+  cves: string[];
+  tags: string[];
+  hostnames: string[];
+  sources: string[];
+}
+
+export interface ObservatoryData {
+  grade?: string;
+  score?: number;
+  testsPassed?: number;
+  testsFailed?: number;
+  testsQuantity?: number;
+  detailsUrl?: string;
+  scannedAt?: string;
+  httpsRedirect?: boolean;
+  hsts?: boolean;
+  csp?: boolean;
+  serverHeader?: string;
+  rawTests?: Record<string, { pass: boolean; result: string; score_description?: string }>;
+}
+
+export interface ThreatFinding {
+  id: string;
+  category: 'phishing' | 'malware' | 'abuse' | 'malicious_ip' | 'pulse' | 'vulnerability';
+  classification: 'confirmed' | 'indicator';
+  title: string;
+  description: string;
+  source: string;
+  timestamp?: string;
+  referenceUrl?: string;
+  tags: string[];
+}
+
+export interface TechnologyFinding {
+  name: string;
+  category:
+    | 'Web Server'
+    | 'CDN'
+    | 'WAF'
+    | 'Cloud / Hosting'
+    | 'DNS Provider'
+    | 'Email Provider'
+    | 'CMS / Framework'
+    | 'Analytics / Verification'
+    | 'Payment / SaaS'
+    | 'Security';
+  confidence: ConfidenceLevel;
+  evidence: string;
+  source: string;
+}
+
+export interface ExternalRelationship {
+  entity: string;
+  role:
+    | 'DNS Provider'
+    | 'Cloud / Hosting Provider'
+    | 'CDN / WAF'
+    | 'Certificate Authority'
+    | 'Email Provider'
+    | 'Third-Party SaaS / Verification'
+    | 'Payment Infrastructure'
+    | 'External Service';
+  evidence: string;
+  confidence: ConfidenceLevel;
+  source: string;
+}
+
+export interface HistoricalEvent {
+  category: 'Certificate' | 'Passive DNS' | 'BGP Routing' | 'Registration';
+  timestamp: string;
+  summary: string;
+  details?: string;
+  source: string;
+}
+
+export interface HealthIndicator {
+  id: 'domain_reputation' | 'ssl_certificate' | 'ip_reputation' | 'email_reputation';
+  title: string;
+  status: HealthStatus;
+  summary: string;
+  details: string[];
+  distinctions: string[];
+  sources: string[];
+  confidence: ConfidenceLevel;
+}
+
+export interface GraphNodeData {
+  id: string;
+  label: string;
+  type:
+    | 'domain'
+    | 'subdomain'
+    | 'dns_record'
+    | 'ip'
+    | 'asn'
+    | 'provider'
+    | 'certificate'
+    | 'email'
+    | 'technology'
+    | 'threat';
+  source: string;
+  confidence: ConfidenceLevel;
+  evidence: string[];
+  metadata?: Record<string, string | number | boolean>;
+}
+
+export interface GraphEdgeData {
+  id: string;
+  source: string;
+  target: string;
+  relationship: string;
+  evidence: string;
+  confidence: ConfidenceLevel;
+  providerSource: string;
+}
+
+export interface ProviderUnavailableEntry {
+  provider: string;
+  category: string;
+  reason: string;
+  message: string;
+}
+
+export interface DomainScopeAnalysis {
+  target: ValidatedTarget;
+  analyzedAt: string;
+  healthIndicators: HealthIndicator[];
+  dns: ProviderResult<DnsQueryBundle>;
+  rdap: ProviderResult<RdapDomainData>;
+  certificates: ProviderResult<CertTransparencyEntry[]>;
+  subdomains: ProviderResult<SubdomainFinding[]>;
+  ips: ProviderResult<IpIntelligenceData[]>;
+  observatory: ProviderResult<ObservatoryData>;
+  threats: ProviderResult<ThreatFinding[]>;
+  technologies: TechnologyFinding[];
+  externalRelationships: ExternalRelationship[];
+  historical: ProviderResult<HistoricalEvent[]>;
+  exposure: {
+    openServices: Array<{
+      ip: string;
+      port: number;
+      cpes: string[];
+      cves: string[];
+      source: string;
+    }>;
+    danglingSubdomains: SubdomainFinding[];
+    securityPostureWarnings: string[];
+    unavailableChecks: string[];
+  };
+  graph: {
+    nodes: GraphNodeData[];
+    edges: GraphEdgeData[];
+  };
+  unavailableProviders: ProviderUnavailableEntry[];
+  sourcesUsed: Array<{ name: string; status: ProviderResponseStatus; timestamp: string }>;
+}

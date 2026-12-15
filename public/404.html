@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <title>DomainScope — Redirecting</title>
+    <script>
+      (function () {
+        var path = window.location.pathname + window.location.search + window.location.hash;
+        if (path.startsWith('/') && !path.startsWith('//')) {
+          sessionStorage.setItem('domainscope_spa_redirect', path);
+        }
+        var baseSegments = window.location.pathname.split('/').filter(Boolean);
+        var rootUrl = window.location.origin + '/';
+        if (baseSegments.length > 0 && window.location.hostname.endsWith('.github.io')) {
+          rootUrl = window.location.origin + '/' + baseSegments[0] + '/';
+        }
+        window.location.replace(rootUrl);
+      })();
+    </script>
+  </head>
+  <body style="background:#0B0F19;color:#F8FAFC;font-family:system-ui,sans-serif;padding:2rem;">
+    <p>Redirecting to DomainScope...</p>
+  </body>
+</html>
