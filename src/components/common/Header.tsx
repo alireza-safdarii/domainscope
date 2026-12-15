@@ -1,7 +1,8 @@
-import { Download, ExternalLink, Menu, Radar, ShieldCheck, X } from 'lucide-react';
+import { Download, ExternalLink, Menu, Moon, Radar, ShieldCheck, Sun, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import { applyTheme, getSavedTheme } from '@/utils/theme';
 
 const GITHUB_URL = import.meta.env.VITE_GITHUB_URL || 'https://github.com/';
 
@@ -12,9 +13,16 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function Header() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => getSavedTheme());
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const location = useLocation();
   const isHome = location.pathname === '/';
+
+  const handleToggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    applyTheme(next);
+  };
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -43,6 +51,7 @@ export function Header() {
     { label: 'Home', to: '/', hash: '' },
     { label: 'Domain Health', to: '/#domain-health', hash: '#domain-health' },
     { label: 'Domain OSINT', to: '/#domain-osint', hash: '#domain-osint' },
+    { label: 'ASM Platform', to: '/asm/iana.org', hash: '' },
     { label: 'Compare', to: '/compare', hash: '' },
     { label: 'API', to: '/api', hash: '' },
     { label: 'Documentation', to: '/#data-sources', hash: '#data-sources' },
@@ -86,7 +95,9 @@ export function Header() {
               onClick={() => handleNavClick(item.hash)}
               className={cn(
                 'text-sm font-medium transition-colors hover:text-foreground',
-                location.pathname === item.to || (isHome && item.label === 'Home')
+                location.pathname === item.to ||
+                  (item.to.startsWith('/asm') && location.pathname.startsWith('/asm')) ||
+                  (isHome && item.label === 'Home')
                   ? 'text-foreground'
                   : 'text-muted-foreground',
               )}
@@ -113,6 +124,15 @@ export function Header() {
               Install App
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-surface text-muted-foreground hover:text-foreground transition-colors"
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
           <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted-foreground">
             <ShieldCheck className="h-3.5 w-3.5 text-success" aria-hidden="true" />
             Browser-Only
@@ -152,6 +172,18 @@ export function Header() {
               GitHub
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              className="inline-flex w-fit items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
+              {theme === 'dark' ? 'Light Theme' : 'Dark Theme'}
+            </button>
             {installPrompt && (
               <button
                 type="button"

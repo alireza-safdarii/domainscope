@@ -3,14 +3,33 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
+  :root,
+  html.dark {
     color-scheme: dark;
+    --ds-bg: 11 15 25;
+    --ds-surface: 17 24 39;
+    --ds-card: 21 29 46;
+    --ds-border: 38 50 71;
+    --ds-fg: 248 250 252;
+    --ds-muted: 30 41 59;
+    --ds-muted-fg: 148 163 184;
+  }
+
+  html.light {
+    color-scheme: light;
+    --ds-bg: 248 250 252;
+    --ds-surface: 241 245 249;
+    --ds-card: 255 255 255;
+    --ds-border: 203 213 225;
+    --ds-fg: 15 23 42;
+    --ds-muted: 226 232 240;
+    --ds-muted-fg: 71 85 105;
   }
 
   html,
   body {
-    background-color: #0b0f19;
-    color: #f8fafc;
+    background-color: rgb(var(--ds-bg));
+    color: rgb(var(--ds-fg));
     font-family:
       'Inter',
       system-ui,
@@ -21,7 +40,7 @@
   }
 
   * {
-    border-color: #263247;
+    border-color: rgb(var(--ds-border));
   }
 }
 

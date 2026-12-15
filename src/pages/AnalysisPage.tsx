@@ -301,6 +301,13 @@ export function AnalysisPage() {
                 </button>
               </div>
 
+              <Button asChild variant="outline" size="sm">
+                <Link to={`/asm/${encodeURIComponent(validTarget.normalized)}`}>
+                  <Shield className="h-3.5 w-3.5 text-accent" />
+                  Open in ASM Console
+                </Link>
+              </Button>
+
               <Button
                 type="button"
                 variant="outline"

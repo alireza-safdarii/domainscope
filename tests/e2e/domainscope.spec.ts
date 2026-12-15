@@ -67,4 +67,60 @@ test.describe('DomainScope E2E', () => {
     const manifestRes = await page.request.get('/manifest.webmanifest');
     expect(manifestRes.ok()).toBe(true);
   });
+
+  test('renders ASM Console 12-section workspace, theme switcher, and mobile layout cleanly', async ({
+    page,
+  }) => {
+    await page.goto('/asm/8.8.8.8');
+    await expect(page.getByRole('heading', { name: '8.8.8.8' })).toBeVisible();
+    await expect(page.getByText('ASM Console', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'ASM Security Posture Score' })).toBeVisible();
+
+    const sidebar = page.getByRole('complementary', { name: 'ASM Sidebar Navigation' });
+
+    // Switch through key ASM sidebar views
+    await sidebar.getByRole('button', { name: 'Assets' }).click();
+    await expect(
+      page.getByRole('heading', { name: /Asset Inventory & Criticality Management/i }),
+    ).toBeVisible();
+
+    await sidebar.getByRole('button', { name: 'Security Findings' }).click();
+    await expect(
+      page.getByRole('heading', { name: /Security Findings & Remediation Triage/i }),
+    ).toBeVisible();
+
+    await sidebar.getByRole('button', { name: 'Attack Paths' }).click();
+    await expect(
+      page.getByRole('heading', { name: /Attack Path Visualization & Prioritization/i }),
+    ).toBeVisible();
+
+    await sidebar.getByRole('button', { name: 'Asset Diff' }).click();
+    await expect(
+      page.getByRole('heading', { name: /Attack Surface Diff Engine & Timeline/i }),
+    ).toBeVisible();
+
+    await sidebar.getByRole('button', { name: 'Reports' }).click();
+    await expect(
+      page.getByRole('heading', { name: /ASM Executive & Technical Reporting Engine/i }),
+    ).toBeVisible();
+
+    await sidebar.getByRole('button', { name: 'Settings' }).click();
+    await expect(page.getByRole('heading', { name: 'Appearance & Theme' })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'Local IndexedDB Data Management' }),
+    ).toBeVisible();
+
+    // Verify theme toggle works between dark and light
+    await page.getByRole('button', { name: 'Switch to light theme' }).click();
+    await expect(page.locator('html')).toHaveClass(/light/);
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await expect(page.locator('html')).toHaveClass(/dark/);
+
+    // Verify zero horizontal overflow on mobile in ASM Console
+    await page.setViewportSize({ width: 390, height: 844 });
+    const asmOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1,
+    );
+    expect(asmOverflow).toBe(false);
+  });
 });

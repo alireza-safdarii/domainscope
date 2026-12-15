@@ -6,10 +6,10 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        background: '#0B0F19',
-        surface: '#111827',
-        card: '#151D2E',
-        border: '#263247',
+        background: 'rgb(var(--ds-bg) / <alpha-value>)',
+        surface: 'rgb(var(--ds-surface) / <alpha-value>)',
+        card: 'rgb(var(--ds-card) / <alpha-value>)',
+        border: 'rgb(var(--ds-border) / <alpha-value>)',
         accent: {
           DEFAULT: '#3B82F6',
           foreground: '#F8FAFC',
@@ -17,10 +17,10 @@ const config: Config = {
         success: '#22C55E',
         warning: '#F59E0B',
         critical: '#EF4444',
-        foreground: '#F8FAFC',
+        foreground: 'rgb(var(--ds-fg) / <alpha-value>)',
         muted: {
-          DEFAULT: '#1E293B',
-          foreground: '#94A3B8',
+          DEFAULT: 'rgb(var(--ds-muted) / <alpha-value>)',
+          foreground: 'rgb(var(--ds-muted-fg) / <alpha-value>)',
         },
       },
       fontFamily: {

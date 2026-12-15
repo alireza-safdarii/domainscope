@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AnalysisPage } from '@/pages/AnalysisPage';
 import { ApiDocsPage } from '@/pages/ApiDocsPage';
+import { AsmDashboardPage } from '@/pages/AsmDashboardPage';
 import { ComparePage } from '@/pages/ComparePage';
 import { LandingPage } from '@/pages/LandingPage';
 
@@ -20,6 +21,8 @@ export function AppRoutes() {
     <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/analyze/:target" element={<AnalysisPage />} />
+      <Route path="/asm" element={<AsmDashboardPage />} />
+      <Route path="/asm/:target" element={<AsmDashboardPage />} />
       <Route path="/compare" element={<ComparePage />} />
       <Route path="/api" element={<ApiDocsPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />

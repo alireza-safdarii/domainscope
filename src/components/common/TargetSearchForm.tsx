@@ -10,6 +10,7 @@ interface TargetSearchFormProps {
   initialValue?: string;
   compact?: boolean;
   mode?: 'health' | 'osint';
+  baseRoute?: '/analyze' | '/asm';
   onAnalyzed?: () => void;
 }
 
@@ -17,6 +18,7 @@ export function TargetSearchForm({
   initialValue = '',
   compact = false,
   mode,
+  baseRoute = '/analyze',
   onAnalyzed,
 }: TargetSearchFormProps) {
   const [value, setValue] = useState(initialValue);
@@ -38,7 +40,7 @@ export function TargetSearchForm({
     setError(null);
     onAnalyzed?.();
     const suffix = mode ? `?mode=${mode}` : '';
-    void navigate(`/analyze/${encodeURIComponent(validation.target.normalized)}${suffix}`);
+    void navigate(`${baseRoute}/${encodeURIComponent(validation.target.normalized)}${suffix}`);
   };
 
   return (

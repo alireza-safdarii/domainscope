@@ -2,8 +2,10 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from '@/app/App';
 import { initDomainScopeBrowserApi } from '@/sdk/domainscope-api';
+import { applyTheme, getSavedTheme } from '@/utils/theme';
 import '@/index.css';
 
+applyTheme(getSavedTheme());
 initDomainScopeBrowserApi();
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && import.meta.env.PROD) {
