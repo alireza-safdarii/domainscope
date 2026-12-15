@@ -397,6 +397,11 @@ export function TyposquattingSection({ analysis }: { analysis: DomainScopeAnalys
           <p className="text-sm text-muted-foreground">
             Lookalike permutation detection applies to domain targets.
           </p>
+        ) : analysis.dns.status === 'error' ? (
+          <UnavailableNotice
+            source="Public DoH / NetworkCalc DNS"
+            error="Lookalike domain checks could not run because all public DNS resolvers were unreachable from this browser."
+          />
         ) : analysis.typosquats.length === 0 ? (
           <div className="rounded-lg border border-success/30 bg-success/5 p-4 text-sm text-foreground">
             None of the checked bounded lookalike permutations currently resolve in public DNS.

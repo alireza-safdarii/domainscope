@@ -144,7 +144,7 @@ export async function querySingleIpIntelligence(
       queryPtrRecord(ip, signal),
       fetchJsonWithGuard<RipeNetworkInfo>(
         `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
-        { timeoutMs: 7500, signal },
+        { timeoutMs: 9000, signal },
       ),
       fetchJsonWithGuard<GeoJsResponse>(
         `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
@@ -156,7 +156,7 @@ export async function querySingleIpIntelligence(
       ),
       fetchJsonWithGuard<RipeAbuseContact>(
         `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
-        { timeoutMs: 7500, signal },
+        { timeoutMs: 9000, signal },
       ),
       fetchJsonWithGuard<OnionooResponse>(
         `https://onionoo.torproject.org/details?search=${encodeURIComponent(ip)}`,

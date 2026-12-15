@@ -1,6 +1,6 @@
 import type { DnsQueryBundle, DnsRecordEntry, ProviderResult } from '@/types/intelligence';
 import { decodeDnsWireResponse, encodeDnsQueryBase64Url } from '@/utils/dns-wire';
-import { fetchJsonWithGuard } from '@/utils/http';
+import { fetchJsonWithGuard, fetchTextWithGuard } from '@/utils/http';
 import { parseIpv4Bytes, parseIpv6Groups } from '@/utils/validation';
 
 interface GoogleDnsAnswer {
@@ -138,8 +138,206 @@ const dohCache = new Map<
 >();
 const DOH_CACHE_TTL_MS = 60_000;
 
+interface NetworkCalcDnsResponse {
+  status?: string;
+  hostname?: string;
+  records?: {
+    A?: Array<{ address?: string; ttl?: number }>;
+    CNAME?: Array<string | { address?: string; cname?: string }>;
+    MX?: Array<{ exchange?: string; priority?: number }>;
+    NS?: Array<{ nameserver?: string }>;
+    SOA?: Array<{ nameserver?: string; hostmaster?: string }>;
+    TXT?: string[];
+  } | null;
+}
+
+const networkCalcCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    promise: Promise<{ ok: boolean; entries: DnsRecordEntry[]; error?: string }>;
+  }
+>();
+
+const NETWORKCALC_SUPPORTED_TYPES = new Set([
+  'A',
+  'AAAA',
+  'MX',
+  'NS',
+  'TXT',
+  'CNAME',
+  'SOA',
+  'CAA',
+]);
+
+async function fetchNetworkCalcHostRecords(
+  hostname: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; entries: DnsRecordEntry[]; error?: string }> {
+  const key = hostname.toLowerCase();
+  const cached = networkCalcCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.promise;
+  }
+
+  const runPromise = (async () => {
+    const res = await fetchJsonWithGuard<NetworkCalcDnsResponse>(
+      `https://networkcalc.com/api/dns/lookup/${encodeURIComponent(key)}`,
+      {
+        timeoutMs: 7500,
+        maxRetries: 0,
+        signal,
+      },
+    );
+
+    if (!res.ok || !res.data || (res.data.status !== 'OK' && res.data.status !== 'NO_RECORDS')) {
+      return {
+        ok: false,
+        entries: [],
+        error: res.error ?? 'NetworkCalc DNS REST lookup failed.',
+      };
+    }
+
+    const rec = res.data.records;
+    if (!rec || res.data.status === 'NO_RECORDS') {
+      return { ok: true, entries: [] };
+    }
+
+    const entries: DnsRecordEntry[] = [];
+    const resolver = 'NetworkCalc DNS REST';
+
+    for (const a of rec.A ?? []) {
+      if (a.address && parseIpv4Bytes(a.address) !== null) {
+        entries.push({
+          name: key,
+          type: 1,
+          typeName: 'A',
+          ttl: typeof a.ttl === 'number' ? a.ttl : 60,
+          data: a.address,
+          resolver,
+        });
+      }
+    }
+
+    for (const c of rec.CNAME ?? []) {
+      const target = typeof c === 'string' ? c : (c.cname ?? c.address ?? '');
+      if (target.trim()) {
+        entries.push({
+          name: key,
+          type: 5,
+          typeName: 'CNAME',
+          ttl: 60,
+          data: target.trim().replace(/\.$/, ''),
+          resolver,
+        });
+      }
+    }
+
+    for (const m of rec.MX ?? []) {
+      const exchange = m.exchange?.trim().replace(/\.$/, '');
+      if (exchange) {
+        entries.push({
+          name: key,
+          type: 15,
+          typeName: 'MX',
+          ttl: 60,
+          data: `${m.priority ?? 0} ${exchange}`,
+          resolver,
+        });
+      }
+    }
+
+    for (const n of rec.NS ?? []) {
+      const ns = n.nameserver?.trim().replace(/\.$/, '');
+      if (ns) {
+        entries.push({
+          name: key,
+          type: 2,
+          typeName: 'NS',
+          ttl: 60,
+          data: ns,
+          resolver,
+        });
+      }
+    }
+
+    for (const s of rec.SOA ?? []) {
+      if (s.nameserver) {
+        entries.push({
+          name: key,
+          type: 6,
+          typeName: 'SOA',
+          ttl: 60,
+          data: `${s.nameserver.trim()} ${s.hostmaster?.trim() ?? ''}`.trim(),
+          resolver,
+        });
+      }
+    }
+
+    for (const t of rec.TXT ?? []) {
+      const cleaned = t.replace(/\s+/g, ' ').trim();
+      if (cleaned) {
+        entries.push({
+          name: key,
+          type: 16,
+          typeName: 'TXT',
+          ttl: 60,
+          data: normalizeDnsData(cleaned, 'TXT'),
+          resolver,
+        });
+      }
+    }
+
+    return { ok: true, entries };
+  })();
+
+  networkCalcCache.set(key, { expiresAt: Date.now() + DOH_CACHE_TTL_MS, promise: runPromise });
+  return runPromise;
+}
+
+async function fetchHackerTargetDnsRecords(
+  domain: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; entries: DnsRecordEntry[] }> {
+  const key = domain.toLowerCase();
+  const res = await fetchTextWithGuard(
+    `https://api.hackertarget.com/dnslookup/?q=${encodeURIComponent(key)}`,
+    { timeoutMs: 7500, maxRetries: 0, signal },
+  );
+  if (
+    !res.ok ||
+    !res.data ||
+    /^error\b/i.test(res.data.trim()) ||
+    /API count exceeded/i.test(res.data)
+  ) {
+    return { ok: false, entries: [] };
+  }
+
+  const TYPE_MAP = new Map<string, number>(DNS_RECORD_TYPES.map((t) => [t.typeName, t.typeCode]));
+  const entries: DnsRecordEntry[] = [];
+  for (const line of res.data.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const typeName = line.slice(0, idx).trim().toUpperCase();
+    const rawVal = line.slice(idx + 1).trim();
+    const typeCode = TYPE_MAP.get(typeName);
+    if (!typeCode || !rawVal) continue;
+    entries.push({
+      name: key,
+      type: typeCode,
+      typeName,
+      ttl: 60,
+      data: normalizeDnsData(rawVal.replace(/\.$/, ''), typeName),
+      resolver: 'HackerTarget DNS REST',
+    });
+  }
+
+  return { ok: entries.length > 0, entries };
+}
+
 export function clearDohCache(): void {
   dohCache.clear();
+  networkCalcCache.clear();
   preferredEndpointIndex = null;
   warmupPromise = null;
   allOfflineUntil = 0;
@@ -345,6 +543,16 @@ export async function queryDohRecord(
     // Select fastest reachable DoH resolver concurrently before queueing all record lookups
     const selectedIdx = await ensureFastestDohEndpoint(name, typeName, signal);
     if (selectedIdx === null && Date.now() < allOfflineUntil) {
+      if (NETWORKCALC_SUPPORTED_TYPES.has(typeName.toUpperCase())) {
+        const restFallback = await fetchNetworkCalcHostRecords(name, signal);
+        if (restFallback.ok) {
+          return {
+            entries: restFallback.entries.filter((entry) => entry.typeName === typeName),
+            allEntries: restFallback.entries,
+            resolver: 'NetworkCalc DNS REST',
+          };
+        }
+      }
       return {
         entries: [],
         allEntries: [],
@@ -377,6 +585,17 @@ export async function queryDohRecord(
         }
 
         lastError = attempt.error ?? lastError;
+      }
+
+      if (NETWORKCALC_SUPPORTED_TYPES.has(typeName.toUpperCase())) {
+        const restFallback = await fetchNetworkCalcHostRecords(name, signal);
+        if (restFallback.ok) {
+          return {
+            entries: restFallback.entries.filter((entry) => entry.typeName === typeName),
+            allEntries: restFallback.entries,
+            resolver: 'NetworkCalc DNS REST',
+          };
+        }
       }
 
       return {
@@ -437,10 +656,35 @@ export async function queryAllDomainDns(
   const totalRecords = Object.values(records).reduce((sum, list) => sum + list.length, 0);
 
   if (successCount === 0) {
+    // Secondary non-DoH REST DNS fallback (HackerTarget) if both DoH and NetworkCalc failed
+    const htFallback = await fetchHackerTargetDnsRecords(domain, signal);
+    if (htFallback.ok) {
+      for (const t of DNS_RECORD_TYPES) {
+        records[t.typeName] = htFallback.entries.filter((e) => e.typeName === t.typeName);
+      }
+      return {
+        value: {
+          records,
+          dnssecValidated: null,
+          resolversUsed: ['HackerTarget DNS REST'],
+          errors: {},
+        },
+        status: 'partial',
+        source: 'HackerTarget DNS REST',
+        sourceUrl: 'https://api.hackertarget.com/dnslookup/',
+        timestamp,
+        confidence: 'medium',
+        availability: 'available',
+        evidence: [
+          `Resolved ${htFallback.entries.length} DNS record(s) via HackerTarget REST fallback after public DoH timeouts.`,
+        ],
+      };
+    }
+
     return {
       value: null,
       status: 'error',
-      source: 'Cloudflare / Google / Mozilla / AliDNS / Quad9 / ControlD DoH',
+      source: 'Cloudflare / Google / Mozilla / AliDNS / Quad9 / ControlD DoH + NetworkCalc',
       sourceUrl: 'https://cloudflare-dns.com/',
       timestamp,
       confidence: 'unknown',
