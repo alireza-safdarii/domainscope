@@ -1,7 +1,19 @@
 import { Shield } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 export function Footer() {
+  const location = useLocation();
+  const isHome = location.pathname === '/';
+
+  const scrollOnSamePage = (id?: string) => {
+    if (!isHome) return;
+    if (!id) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
   return (
     <footer className="border-t border-border bg-surface/60">
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -20,23 +32,48 @@ export function Footer() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs text-muted-foreground">
-            <Link to="/" className="hover:text-foreground">
+          <nav
+            className="flex flex-wrap items-center gap-5 text-xs text-muted-foreground"
+            aria-label="Footer Navigation"
+          >
+            <Link to="/" onClick={() => scrollOnSamePage()} className="hover:text-foreground">
               Home
             </Link>
-            <a href="#domain-health" className="hover:text-foreground">
+            <Link
+              to="/#domain-health"
+              onClick={() => scrollOnSamePage('domain-health')}
+              className="hover:text-foreground"
+            >
               Domain Health
-            </a>
-            <a href="#domain-osint" className="hover:text-foreground">
+            </Link>
+            <Link
+              to="/#domain-osint"
+              onClick={() => scrollOnSamePage('domain-osint')}
+              className="hover:text-foreground"
+            >
               Domain OSINT
-            </a>
-            <a href="#data-sources" className="hover:text-foreground">
+            </Link>
+            <Link to="/compare" className="hover:text-foreground">
+              Compare Targets
+            </Link>
+            <Link to="/api" className="hover:text-foreground">
+              Browser API
+            </Link>
+            <Link
+              to="/#data-sources"
+              onClick={() => scrollOnSamePage('data-sources')}
+              className="hover:text-foreground"
+            >
               Data Sources
-            </a>
-            <a href="#privacy-security" className="hover:text-foreground">
+            </Link>
+            <Link
+              to="/#privacy-security"
+              onClick={() => scrollOnSamePage('privacy-security')}
+              className="hover:text-foreground"
+            >
               Privacy &amp; Security
-            </a>
-          </div>
+            </Link>
+          </nav>
         </div>
       </div>
     </footer>

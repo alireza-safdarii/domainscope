@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AnalysisPage } from '@/pages/AnalysisPage';
+import { ApiDocsPage } from '@/pages/ApiDocsPage';
+import { ComparePage } from '@/pages/ComparePage';
 import { LandingPage } from '@/pages/LandingPage';
 
 const queryClient = new QueryClient({
@@ -18,6 +20,8 @@ export function AppRoutes() {
     <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/analyze/:target" element={<AnalysisPage />} />
+      <Route path="/compare" element={<ComparePage />} />
+      <Route path="/api" element={<ApiDocsPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

@@ -1,11 +1,14 @@
 import { UNAVAILABLE_PROVIDER_DISCLOSURES } from '@/config/providers';
 import { evaluateDomainHealth } from '@/modules/health/evaluate-health';
+import { auditDnsSecurity } from '@/modules/osint/dns-audit';
 import {
   analyzeEmailInfrastructure,
   type EmailAnalysisResult,
 } from '@/modules/osint/email-analysis';
+import { detectPassiveOriginExposure } from '@/modules/osint/origin-exposure';
 import { buildRelationshipGraph } from '@/modules/osint/relationship-graph';
 import { analyzePassiveSubdomains, type SubdomainBundle } from '@/modules/osint/subdomain-analysis';
+import { analyzeTyposquats } from '@/modules/osint/typosquat-analysis';
 import { queryCertificateTransparency } from '@/providers/crt-sh';
 import { queryAllDomainDns } from '@/providers/google-dns';
 import { queryIpBundle } from '@/providers/ip-asn';
@@ -13,9 +16,9 @@ import { queryMdnObservatory } from '@/providers/observatory';
 import { queryRdapDomain } from '@/providers/rdap';
 import { queryThreatAndReputation } from '@/providers/reputation';
 import { detectTechnologiesAndRelationships } from '@/providers/technology';
-import { parseIpv4Bytes, parseIpv6Groups } from '@/utils/validation';
 import type {
   CertTransparencyEntry,
+  DnsAuditResult,
   DnsQueryBundle,
   DomainScopeAnalysis,
   HistoricalEvent,
@@ -24,8 +27,10 @@ import type {
   RdapDomainData,
   SubdomainFinding,
   ThreatFinding,
+  TyposquatFinding,
   ValidatedTarget,
 } from '@/types/intelligence';
+import { parseIpv4Bytes, parseIpv6Groups } from '@/utils/validation';
 
 export interface FullAnalysisBundle {
   analysis: DomainScopeAnalysis;
@@ -57,7 +62,6 @@ export async function runDomainScopeAnalysis(
   const analyzedAt = new Date().toISOString();
   const apexDomain = target.apexDomain ?? target.normalized;
 
-  // Stage 1: Independent primary lookups via Promise.allSettled
   let dnsResult: ProviderResult<DnsQueryBundle> = emptyProviderResult(
     'DoH',
     'DNS lookups apply to domain targets.',
@@ -89,7 +93,6 @@ export async function runDomainScopeAnalysis(
     if (obsOutcome.status === 'fulfilled') obsResult = obsOutcome.value;
   }
 
-  // Extract resolved IPv4/IPv6 addresses (strictly validated)
   const resolvedIps =
     target.kind === 'domain'
       ? [
@@ -102,14 +105,20 @@ export async function runDomainScopeAnalysis(
         ]
       : [target.normalized];
 
-  // Stage 2: IP/ASN, Threat/Reputation, and Email DNS in parallel
-  const [ipOutcome, repOutcome, emailOutcome] = await Promise.allSettled([
-    queryIpBundle(resolvedIps, signal),
-    queryThreatAndReputation(target.normalized, target.kind, resolvedIps, signal),
-    target.kind === 'domain'
-      ? analyzeEmailInfrastructure(target.normalized, dnsResult.value, signal)
-      : Promise.resolve(null),
-  ]);
+  const [ipOutcome, repOutcome, emailOutcome, dnsAuditOutcome, typosquatOutcome] =
+    await Promise.allSettled([
+      queryIpBundle(resolvedIps, signal),
+      queryThreatAndReputation(target.normalized, target.kind, resolvedIps, signal),
+      target.kind === 'domain'
+        ? analyzeEmailInfrastructure(target.normalized, dnsResult.value, signal)
+        : Promise.resolve(null),
+      target.kind === 'domain'
+        ? auditDnsSecurity(target.normalized, dnsResult.value, signal)
+        : Promise.resolve(null),
+      target.kind === 'domain'
+        ? analyzeTyposquats(apexDomain, signal)
+        : Promise.resolve([] as TyposquatFinding[]),
+    ]);
 
   const ipBundle =
     ipOutcome.status === 'fulfilled'
@@ -129,8 +138,11 @@ export async function runDomainScopeAnalysis(
         );
 
   const emailAnalysis = emailOutcome.status === 'fulfilled' ? emailOutcome.value : null;
+  const dnsAudit: DnsAuditResult | null =
+    dnsAuditOutcome.status === 'fulfilled' ? dnsAuditOutcome.value : null;
+  const typosquats: TyposquatFinding[] =
+    typosquatOutcome.status === 'fulfilled' ? typosquatOutcome.value : [];
 
-  // Stage 3: Passive Subdomains + Dangling DNS check (only for domain targets)
   let subdomainResult: ProviderResult<SubdomainFinding[]> = emptyProviderResult(
     'CT + OTX Passive DNS',
     'Subdomain discovery applies to domain targets.',
@@ -151,7 +163,6 @@ export async function runDomainScopeAnalysis(
     };
   }
 
-  // Combine technologies, relationships, exposure, historical, health, and graph
   const certs = certResult.value ?? [];
   const ipItems = ipBundle.result.value ?? [];
   const subItems = subdomainResult.value ?? [];
@@ -191,7 +202,6 @@ export async function runDomainScopeAnalysis(
     evidence: repResult.evidence,
   };
 
-  // Historical Intelligence (strictly labeled historical, never current)
   const historicalEvents: HistoricalEvent[] = [
     ...ipBundle.routingHistory,
     ...(repResult.value?.passiveDnsHistory ?? []),
@@ -214,7 +224,6 @@ export async function runDomainScopeAnalysis(
     evidence: [`Aggregated ${historicalEvents.length} historical timeline event(s).`],
   };
 
-  // Passive Exposure Intelligence
   const danglingSubdomains = subItems.filter((s) => Boolean(s.danglingIndicator));
   const securityPostureWarnings: string[] = [];
   if (obsResult.value && (obsResult.value.testsFailed ?? 0) > 0) {
@@ -235,6 +244,42 @@ export async function runDomainScopeAnalysis(
         .join(', ')}.`,
     );
   }
+
+  const originExposureClues =
+    target.kind === 'domain'
+      ? detectPassiveOriginExposure({
+          technologies,
+          primaryIps: ipItems,
+          subdomains: subItems,
+          email: emailAnalysis,
+          historical: historicalEvents,
+        })
+      : [];
+
+  const shodanPqcTagged = ipItems.some((ip) =>
+    ip.tags.some((t) => t.toLowerCase().includes('pqc')),
+  );
+  const dnssecModernCrypto =
+    dnsAudit && dnsAudit.dnssecAlgorithms.length > 0
+      ? dnsAudit.dnssecAlgorithms.every((a) => a.strength === 'strong')
+      : null;
+
+  const pqcReadiness = {
+    shodanPqcTagged,
+    dnssecModernCrypto,
+    clientReportSigning: 'ML-DSA-65 + SHA3-512' as const,
+    notes: [
+      shodanPqcTagged
+        ? 'Shodan InternetDB observed a PQC tag on resolved infrastructure.'
+        : 'No PQC TLS tag observed in Shodan InternetDB (browser JS cannot directly inspect live TLS KEM negotiation).',
+      dnssecModernCrypto === true
+        ? 'DNSSEC uses modern elliptic-curve/SHA-256+ algorithms.'
+        : dnssecModernCrypto === false
+          ? 'Legacy DNSSEC SHA-1 algorithms detected; consider upgrading to ECDSA P-256 or Ed25519.'
+          : 'DNSSEC algorithm strength not observed.',
+      'DomainScope supports client-side ML-DSA-65 (FIPS 204) + SHA3-512 signing for exported JSON reports via @noble/post-quantum.',
+    ],
+  };
 
   const healthIndicators = evaluateDomainHealth({
     kind: target.kind,
@@ -307,7 +352,11 @@ export async function runDomainScopeAnalysis(
           'Active port scanning and banner grabbing are prohibited/impossible in browser JavaScript.',
           'Publicly indexed document search (e.g., search-engine dorking) requires private APIs or server scraping.',
         ],
+        originExposureClues,
       },
+      typosquats,
+      dnsAudit,
+      pqcReadiness,
       graph,
       unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
       sourcesUsed,

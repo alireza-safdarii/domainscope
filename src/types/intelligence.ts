@@ -260,11 +260,55 @@ export interface DomainScopeAnalysis {
     danglingSubdomains: SubdomainFinding[];
     securityPostureWarnings: string[];
     unavailableChecks: string[];
+    originExposureClues: OriginExposureClue[];
   };
+  typosquats: TyposquatFinding[];
+  dnsAudit: DnsAuditResult | null;
+  pqcReadiness: PqcReadinessAssessment;
   graph: {
     nodes: GraphNodeData[];
     edges: GraphEdgeData[];
   };
   unavailableProviders: ProviderUnavailableEntry[];
   sourcesUsed: Array<{ name: string; status: ProviderResponseStatus; timestamp: string }>;
+}
+
+export interface TyposquatFinding {
+  candidate: string;
+  mutationType: string;
+  resolves: boolean;
+  ips: string[];
+  hasMx: boolean;
+  source: string;
+}
+
+export interface OriginExposureClue {
+  indicator: string;
+  ip: string;
+  asn?: number;
+  asnName?: string;
+  evidence: string;
+  source: string;
+}
+
+export interface DnsAuditResult {
+  dnssecDsCount: number;
+  dnssecAlgorithms: Array<{
+    algorithmId: number;
+    name: string;
+    strength: 'strong' | 'legacy' | 'unknown';
+  }>;
+  caaPolicies: Array<{ tag: string; value: string; flags: number }>;
+  nsDiversity: {
+    nameservers: Array<{ host: string; ip?: string; asn?: number; asnName?: string }>;
+    distinctAsnCount: number;
+    singlePointOfFailure: boolean | null;
+  };
+}
+
+export interface PqcReadinessAssessment {
+  shodanPqcTagged: boolean;
+  dnssecModernCrypto: boolean | null;
+  clientReportSigning: 'ML-DSA-65 + SHA3-512';
+  notes: string[];
 }

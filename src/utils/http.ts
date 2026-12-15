@@ -14,16 +14,17 @@ export interface HttpGuardResult<T> {
   rateLimited?: boolean;
 }
 
-const lastHostRequestAt = new Map<string, number>();
-const MIN_HOST_GAP_MS = 120;
+const nextHostSlotAt = new Map<string, number>();
+const MIN_HOST_GAP_MS = 45;
 
 async function throttleHost(url: string, signal?: AbortSignal): Promise<void> {
   try {
     const host = new URL(url).hostname;
-    const prev = lastHostRequestAt.get(host) ?? 0;
-    const elapsed = Date.now() - prev;
-    if (elapsed < MIN_HOST_GAP_MS) {
-      const waitMs = MIN_HOST_GAP_MS - elapsed;
+    const now = Date.now();
+    const scheduled = Math.max(now, nextHostSlotAt.get(host) ?? 0);
+    nextHostSlotAt.set(host, scheduled + MIN_HOST_GAP_MS);
+    const waitMs = scheduled - now;
+    if (waitMs > 0) {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, waitMs);
         signal?.addEventListener(
@@ -36,9 +37,8 @@ async function throttleHost(url: string, signal?: AbortSignal): Promise<void> {
         );
       });
     }
-    lastHostRequestAt.set(host, Date.now());
-  } catch {
-    // Ignore URL parsing errors here; fetch will handle them
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
   }
 }
 
@@ -46,7 +46,7 @@ export async function fetchJsonWithGuard<T>(
   url: string,
   options: HttpGuardOptions = {},
 ): Promise<HttpGuardResult<T>> {
-  const { method = 'GET', headers = {}, timeoutMs = 9000, maxRetries = 1, signal } = options;
+  const { method = 'GET', headers = {}, timeoutMs = 9500, maxRetries = 1, signal } = options;
 
   let attempt = 0;
   while (attempt <= maxRetries) {
@@ -55,12 +55,14 @@ export async function fetchJsonWithGuard<T>(
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const onParentAbort = () => controller.abort();
     signal?.addEventListener('abort', onParentAbort, { once: true });
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
     try {
       await throttleHost(url, controller.signal);
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
       const response = await fetch(url, {
         method,
         headers,
@@ -110,7 +112,7 @@ export async function fetchJsonWithGuard<T>(
       const parsed = JSON.parse(text) as T;
       return { ok: true, status: response.status, data: parsed };
     } catch (err) {
-      clearTimeout(timeoutId);
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
       signal?.removeEventListener('abort', onParentAbort);
 
       if (signal?.aborted) {

@@ -11,20 +11,21 @@ export function Header() {
   const isHome = location.pathname === '/';
 
   const navItems = [
-    { label: 'Home', to: '/', anchor: '#top' },
-    { label: 'Domain Health', to: '/#domain-health', anchor: '#domain-health' },
-    { label: 'Domain OSINT', to: '/#domain-osint', anchor: '#domain-osint' },
-    { label: 'Documentation', to: '/#data-sources', anchor: '#data-sources' },
+    { label: 'Home', to: '/', hash: '' },
+    { label: 'Domain Health', to: '/#domain-health', hash: '#domain-health' },
+    { label: 'Domain OSINT', to: '/#domain-osint', hash: '#domain-osint' },
+    { label: 'Compare', to: '/compare', hash: '' },
+    { label: 'API', to: '/api', hash: '' },
+    { label: 'Documentation', to: '/#data-sources', hash: '#data-sources' },
   ];
 
-  const handleNavClick = (anchor: string) => {
+  const handleNavClick = (hash: string) => {
     setMobileOpen(false);
-    if (isHome && anchor.startsWith('#')) {
-      const id = anchor.slice(1);
-      if (id === 'top') {
+    if (isHome) {
+      if (!hash) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else {
-        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+        document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth' });
       }
     }
   };
@@ -34,6 +35,7 @@ export function Header() {
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
         <Link
           to="/"
+          onClick={() => handleNavClick('')}
           className="flex items-center gap-2.5 text-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
         >
           <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-accent">
@@ -47,15 +49,17 @@ export function Header() {
           </span>
         </Link>
 
-        <nav className="hidden md:flex items-center gap-6" aria-label="Primary Navigation">
+        <nav className="hidden md:flex items-center gap-5" aria-label="Primary Navigation">
           {navItems.map((item) => (
             <Link
               key={item.label}
               to={item.to}
-              onClick={() => handleNavClick(item.anchor)}
+              onClick={() => handleNavClick(item.hash)}
               className={cn(
                 'text-sm font-medium transition-colors hover:text-foreground',
-                isHome && item.label === 'Home' ? 'text-foreground' : 'text-muted-foreground',
+                location.pathname === item.to || (isHome && item.label === 'Home')
+                  ? 'text-foreground'
+                  : 'text-muted-foreground',
               )}
             >
               {item.label}
@@ -94,7 +98,7 @@ export function Header() {
               <Link
                 key={item.label}
                 to={item.to}
-                onClick={() => handleNavClick(item.anchor)}
+                onClick={() => handleNavClick(item.hash)}
                 className="text-sm font-medium text-muted-foreground hover:text-foreground py-1"
               >
                 {item.label}

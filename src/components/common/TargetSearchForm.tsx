@@ -8,12 +8,14 @@ import { validateTarget } from '@/utils/validation';
 interface TargetSearchFormProps {
   initialValue?: string;
   compact?: boolean;
+  mode?: 'health' | 'osint';
   onAnalyzed?: () => void;
 }
 
 export function TargetSearchForm({
   initialValue = '',
   compact = false,
+  mode,
   onAnalyzed,
 }: TargetSearchFormProps) {
   const [value, setValue] = useState(initialValue);
@@ -29,7 +31,8 @@ export function TargetSearchForm({
     }
     setError(null);
     onAnalyzed?.();
-    void navigate(`/analyze/${encodeURIComponent(validation.target.normalized)}`);
+    const suffix = mode ? `?mode=${mode}` : '';
+    void navigate(`/analyze/${encodeURIComponent(validation.target.normalized)}${suffix}`);
   };
 
   return (

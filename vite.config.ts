@@ -20,7 +20,7 @@ export default defineConfig({
           query: ['@tanstack/react-query'],
           graph: ['cytoscape'],
           icons: ['lucide-react'],
-          domain: ['tldts', '@noble/hashes'],
+          domain: ['tldts', '@noble/hashes', '@noble/post-quantum'],
         },
       },
     },

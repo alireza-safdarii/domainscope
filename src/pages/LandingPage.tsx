@@ -12,8 +12,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { Footer } from '@/components/common/Footer';
 import { Header } from '@/components/common/Header';
 import { TargetSearchForm } from '@/components/common/TargetSearchForm';
@@ -32,6 +32,18 @@ const SAMPLE_TARGETS = ['iana.org', 'cloudflare.com', '8.8.8.8'];
 
 export function LandingPage() {
   const [history, setHistory] = useState<ScanHistoryItem[]>(() => getScanHistory());
+  const [selectedMode, setSelectedMode] = useState<'health' | 'osint'>('health');
+  const location = useLocation();
+
+  useEffect(() => {
+    if (location.hash) {
+      const targetId = location.hash.slice(1);
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+      }
+    }
+  }, [location.hash]);
 
   const handleRemoveHistory = (target: string) => {
     setHistory(removeScanHistoryItem(target));
@@ -40,6 +52,11 @@ export function LandingPage() {
   const handleClearHistory = () => {
     clearScanHistory();
     setHistory([]);
+  };
+
+  const scrollToSection = (id: string, mode: 'health' | 'osint') => {
+    setSelectedMode(mode);
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
   };
 
   return (
@@ -64,14 +81,40 @@ export function LandingPage() {
               intelligence through one unified platform.
             </p>
 
-            <div className="mx-auto mt-8 max-w-2xl">
-              <TargetSearchForm onAnalyzed={() => setHistory(getScanHistory())} />
+            {/* Two Primary Experience Buttons on Homepage */}
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <Button
+                type="button"
+                variant={selectedMode === 'health' ? 'default' : 'outline'}
+                onClick={() => scrollToSection('domain-health', 'health')}
+              >
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                Domain Health
+              </Button>
+              <Button
+                type="button"
+                variant={selectedMode === 'osint' ? 'default' : 'outline'}
+                onClick={() => scrollToSection('domain-osint', 'osint')}
+              >
+                <Network className="h-4 w-4" aria-hidden="true" />
+                Domain OSINT
+              </Button>
+            </div>
+
+            <div className="mx-auto mt-6 max-w-2xl">
+              <TargetSearchForm
+                mode={selectedMode}
+                onAnalyzed={() => setHistory(getScanHistory())}
+              />
               <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
-                <span>Try a public target:</span>
+                <span>
+                  Try a public target (
+                  {selectedMode === 'health' ? 'Domain Health' : 'Domain OSINT'}):
+                </span>
                 {SAMPLE_TARGETS.map((sample) => (
                   <Link
                     key={sample}
-                    to={`/analyze/${encodeURIComponent(sample)}`}
+                    to={`/analyze/${encodeURIComponent(sample)}?mode=${selectedMode}`}
                     className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-foreground hover:border-accent/60 transition-colors"
                   >
                     {sample}
@@ -140,31 +183,36 @@ export function LandingPage() {
                   trust and reliability.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">Domain Reputation</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Checks public phishing, malware, and abuse feeds without arbitrary scoring.
-                  </p>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">Domain Reputation</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Checks public phishing, malware, and abuse feeds without arbitrary scoring.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">SSL Certificate</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Verifies public CT issuances, expiration windows, and HTTPS posture.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">IP Reputation</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Separates hosting IP reputation from domain and email sending reputation.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">Email Reputation</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Evaluates MX, SPF, DMARC, MTA-STS, BIMI, and common DKIM selectors clearly.
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">SSL Certificate</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Verifies public CT issuances, expiration windows, and HTTPS posture.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">IP Reputation</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Separates hosting IP reputation from domain and email sending reputation.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">Email Reputation</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Evaluates MX, SPF, DMARC, and common DKIM selectors clearly.
-                  </p>
-                </div>
+                <Button asChild size="sm" variant="secondary">
+                  <Link to="/analyze/iana.org?mode=health">Run Sample Domain Health Check</Link>
+                </Button>
               </CardContent>
             </Card>
 
@@ -175,35 +223,47 @@ export function LandingPage() {
                 </Badge>
                 <CardTitle className="text-xl">Domain OSINT</CardTitle>
                 <CardDescription>
-                  Twelve structured intelligence modules paired with an interactive Cytoscape.js
+                  Structured intelligence modules paired with an interactive Cytoscape.js
                   infrastructure relationship graph.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">DNS, RDAP &amp; Subdomains</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    All major record types, registration timelines, CT subdomains, and dangling DNS
-                    checks.
-                  </p>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">DNS Audit &amp; Subdomains</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      DNSSEC algorithms, CAA, NS diversity, CT subdomains, and dangling DNS checks.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">Lookalikes &amp; Origin Exposure</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Resolving typosquatting permutations and passive CDN origin clues.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">Threat, PQC &amp; Historical</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Confirmed vs. indicator separation, historical timelines, and ML-DSA signing.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface p-3.5">
+                    <p className="font-medium text-foreground">Relationship Graph &amp; Pivot</p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Evidence-backed entity graph with IOC pivoting and target comparison.
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">IP, ASN &amp; RPKI</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    BGP prefixes, RPKI validity, reverse DNS, and passive service exposure.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">Threat &amp; Historical Intel</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Separates confirmed findings from indicators and keeps historical data distinct.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-surface p-3.5">
-                  <p className="font-medium text-foreground">Relationship Graph</p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Evidence-backed entity graph with filtering, node inspection, and export.
-                  </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button asChild size="sm" variant="secondary">
+                    <Link to="/analyze/iana.org?mode=osint">Open Sample OSINT Workbench</Link>
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link to="/compare">Compare Two Targets</Link>
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link to="/api">Browser API &amp; SDK</Link>
+                  </Button>
                 </div>
               </CardContent>
             </Card>
@@ -233,13 +293,13 @@ export function LandingPage() {
                 },
                 {
                   icon: Globe,
-                  title: 'Passive Discovery Only',
-                  body: 'Uses Certificate Transparency, DoH, RDAP, and passive datasets with zero intrusive scanning.',
+                  title: 'Lookalike & Origin Checks',
+                  body: 'Bounded resolving typosquatting discovery, SPF 10-lookup counting, MTA-STS, and passive origin clues.',
                 },
                 {
                   icon: Layers,
-                  title: 'Exportable Reports',
-                  body: 'Download structured JSON (with SHA3-512 integrity digest), Markdown, or printable reports.',
+                  title: 'PQC-Signed Exportable Reports',
+                  body: 'Download JSON (SHA3-512 + optional ML-DSA-65 signature), Markdown, or printable reports.',
                 },
                 {
                   icon: Lock,
@@ -282,7 +342,7 @@ export function LandingPage() {
               {
                 step: '03',
                 title: 'Correlate & Visualize',
-                body: 'Results populate both the simplified Domain Health view and the full 12-module OSINT dashboard + Relationship Graph.',
+                body: 'Results populate the default Domain Health checkup as well as the 12+ module OSINT workbench and Relationship Graph.',
               },
             ].map((item) => (
               <div key={item.step} className="rounded-xl border border-border bg-card p-5">

@@ -142,9 +142,9 @@ export async function queryCertificateTransparency(
     timestamp,
     confidence: 'high',
     availability: 'available',
-    error: errors.length > 0 ? errors.join(' | ') : undefined,
     evidence: [
       `Retrieved ${entries.length} Certificate Transparency record(s) from ${sources.join(' & ')}.`,
+      ...(errors.length > 0 ? [`Fallback notice: ${errors.join(' | ')}`] : []),
     ],
   };
 }

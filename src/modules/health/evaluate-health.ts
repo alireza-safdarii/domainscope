@@ -22,7 +22,7 @@ export function evaluateDomainHealth(params: {
   reputation: ProviderResult<ReputationBundle>;
   email: EmailAnalysisResult | null;
 }): HealthIndicator[] {
-  const { kind, targetName, certificates, observatory, ips, reputation, email } = params;
+  const { kind, targetName, dns, certificates, observatory, ips, reputation, email } = params;
 
   // 1. Domain Reputation
   const domainRep = ((): HealthIndicator => {
@@ -253,7 +253,7 @@ export function evaluateDomainHealth(params: {
 
   // 4. Email Reputation
   const emailRep = ((): HealthIndicator => {
-    if (kind !== 'domain' || !email) {
+    if (kind !== 'domain' || !email || dns.status === 'error' || !dns.value) {
       return {
         id: 'email_reputation',
         title: 'Email Reputation',
@@ -261,10 +261,10 @@ export function evaluateDomainHealth(params: {
         summary:
           kind !== 'domain'
             ? 'Email authentication (MX/SPF/DKIM/DMARC) applies to domain names, not bare IP addresses.'
-            : 'Email DNS records could not be retrieved.',
-        details: [],
+            : 'Public DNS records could not be retrieved; email security status cannot be determined.',
+        details: dns.error ? [dns.error] : [],
         distinctions: ['Absence from a blacklist does not guarantee email delivery to inboxes.'],
-        sources: [],
+        sources: dns.source ? [dns.source] : [],
         confidence: 'unknown',
       };
     }
@@ -281,9 +281,11 @@ export function evaluateDomainHealth(params: {
       status = 'Problem';
       summary =
         'No MX, SPF, or DMARC records found; domain lacks basic email authentication protections.';
-    } else if (email.spfQualifier === 'pass (+all)') {
+    } else if (email.spfQualifier === 'pass (+all)' || email.spfExceedsLimit) {
       status = 'Problem';
-      summary = 'SPF record uses +all, allowing any IP address to authorize mail for this domain.';
+      summary = email.spfExceedsLimit
+        ? `SPF exceeds RFC 7208 10-DNS-lookup limit (${email.spfLookupCount}/10), causing PermError.`
+        : 'SPF record uses +all, allowing any IP address to authorize mail for this domain.';
     } else if (!hasSpf || !hasDmarc || !dmarcEnforced) {
       status = 'Warning';
       summary = !hasSpf
@@ -302,9 +304,10 @@ export function evaluateDomainHealth(params: {
               .join(', ')
           : 'None found'
       }`,
-      `SPF: ${email.spfRecord ? email.spfQualifier : 'Missing'}`,
+      `SPF: ${email.spfRecord ? `${email.spfQualifier} (${email.spfLookupCount}/10 DNS lookups)` : 'Missing'}`,
       `DMARC: ${email.dmarcRecord ? `p=${email.dmarcPolicy}` : 'Missing'}`,
       `DKIM (common selectors): ${email.dkimSelectorsFound.length > 0 ? email.dkimSelectorsFound.map((d) => d.selector).join(', ') : 'No common selector discovered passively'}`,
+      `MTA-STS: ${email.mtaStsRecord ? 'Configured' : 'Not detected'} • BIMI: ${email.bimiRecord ? 'Configured' : 'Not detected'}`,
     ];
 
     return {

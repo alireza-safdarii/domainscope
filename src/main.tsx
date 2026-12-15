@@ -1,7 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from '@/app/App';
+import { initDomainScopeBrowserApi } from '@/sdk/domainscope-api';
 import '@/index.css';
+
+initDomainScopeBrowserApi();
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

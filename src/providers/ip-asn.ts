@@ -69,14 +69,6 @@ interface InternetDbResponse {
   vulns?: string[];
 }
 
-interface RdapIpResponse {
-  name?: string;
-  handle?: string;
-  country?: string;
-  startAddress?: string;
-  endAddress?: string;
-}
-
 export async function querySingleIpIntelligence(
   ip: string,
   signal?: AbortSignal,
@@ -85,36 +77,25 @@ export async function querySingleIpIntelligence(
   const sources = new Set<string>();
   const routingHistory: HistoricalEvent[] = [];
 
-  const [ptrRes, netInfoRes, geoJsRes, ipWhoRes, internetDbRes, abuseRes, rdapIpRes] =
-    await Promise.allSettled([
-      queryPtrRecord(ip, signal),
-      fetchJsonWithGuard<RipeNetworkInfo>(
-        `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
-        { timeoutMs: 7500, signal },
-      ),
-      fetchJsonWithGuard<GeoJsResponse>(
-        `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
-        { timeoutMs: 7000, signal },
-      ),
-      fetchJsonWithGuard<IpWhoIsResponse>(`https://ipwho.is/${encodeURIComponent(ip)}`, {
-        timeoutMs: 7000,
-        signal,
-      }),
-      fetchJsonWithGuard<InternetDbResponse>(
-        `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
-        { timeoutMs: 7000, maxRetries: 0, signal },
-      ),
-      fetchJsonWithGuard<RipeAbuseContact>(
-        `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
-        { timeoutMs: 7500, signal },
-      ),
-      fetchJsonWithGuard<RdapIpResponse>(`https://rdap.db.ripe.net/ip/${encodeURIComponent(ip)}`, {
-        headers: { Accept: 'application/rdap+json, application/json' },
-        timeoutMs: 6500,
-        maxRetries: 0,
-        signal,
-      }),
-    ]);
+  const [ptrRes, netInfoRes, geoJsRes, internetDbRes, abuseRes] = await Promise.allSettled([
+    queryPtrRecord(ip, signal),
+    fetchJsonWithGuard<RipeNetworkInfo>(
+      `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
+      { timeoutMs: 7500, signal },
+    ),
+    fetchJsonWithGuard<GeoJsResponse>(
+      `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
+      { timeoutMs: 7000, signal },
+    ),
+    fetchJsonWithGuard<InternetDbResponse>(
+      `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
+      { timeoutMs: 7000, maxRetries: 0, signal },
+    ),
+    fetchJsonWithGuard<RipeAbuseContact>(
+      `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
+      { timeoutMs: 7500, signal },
+    ),
+  ]);
 
   let asn: number | undefined;
   let prefix: string | undefined;
@@ -137,31 +118,35 @@ export async function querySingleIpIntelligence(
   let isp: string | undefined;
   let organization: string | undefined;
 
-  if (ipWhoRes.status === 'fulfilled' && ipWhoRes.value.ok && ipWhoRes.value.data?.success) {
-    sources.add('ipwho.is');
-    const d = ipWhoRes.value.data;
-    country = d.country;
-    countryCode = d.country_code;
-    region = d.region;
-    city = d.city;
-    latitude = d.latitude;
-    longitude = d.longitude;
-    isp = d.connection?.isp;
-    organization = d.connection?.org;
-    if (!asn && d.connection?.asn) asn = d.connection.asn;
-  }
-
   if (geoJsRes.status === 'fulfilled' && geoJsRes.value.ok && geoJsRes.value.data) {
     sources.add('GeoJS');
     const g = geoJsRes.value.data;
-    country = country ?? g.country;
-    countryCode = countryCode ?? g.country_code;
-    region = region ?? g.region;
-    city = city ?? g.city;
-    if (latitude === undefined && g.latitude) latitude = Number.parseFloat(g.latitude);
-    if (longitude === undefined && g.longitude) longitude = Number.parseFloat(g.longitude);
-    organization = organization ?? g.organization_name;
+    country = g.country;
+    countryCode = g.country_code;
+    region = g.region;
+    city = g.city;
+    if (g.latitude) latitude = Number.parseFloat(g.latitude);
+    if (g.longitude) longitude = Number.parseFloat(g.longitude);
+    organization = g.organization_name;
     if (!asn && g.asn) asn = g.asn;
+  } else {
+    const ipWhoFallback = await fetchJsonWithGuard<IpWhoIsResponse>(
+      `https://ipwho.is/${encodeURIComponent(ip)}`,
+      { timeoutMs: 7000, maxRetries: 0, signal },
+    );
+    if (ipWhoFallback.ok && ipWhoFallback.data?.success) {
+      sources.add('ipwho.is');
+      const d = ipWhoFallback.data;
+      country = d.country;
+      countryCode = d.country_code;
+      region = d.region;
+      city = d.city;
+      latitude = d.latitude;
+      longitude = d.longitude;
+      isp = d.connection?.isp;
+      organization = d.connection?.org;
+      if (!asn && d.connection?.asn) asn = d.connection.asn;
+    }
   }
 
   let asnName: string | undefined;
@@ -257,12 +242,7 @@ export async function querySingleIpIntelligence(
       ? (abuseRes.value.data?.data?.abuse_contacts ?? [])
       : [];
 
-  let rir: string | undefined;
-  if (rdapIpRes.status === 'fulfilled' && rdapIpRes.value.ok && rdapIpRes.value.data) {
-    sources.add('RIPE RDAP');
-    rir = rdapIpRes.value.data.name;
-    organization = organization ?? rdapIpRes.value.data.name;
-  }
+  const rir: string | undefined = undefined;
 
   return {
     intel: {

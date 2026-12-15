@@ -2,12 +2,14 @@ import {
   Activity,
   AlertCircle,
   ArrowLeft,
+  CopyCheck,
   Database,
   Download,
   FileText,
   Globe,
   History,
   Info,
+  KeyRound,
   Layers,
   Lock,
   Mail,
@@ -21,7 +23,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Footer } from '@/components/common/Footer';
 import { Header } from '@/components/common/Header';
 import { TargetSearchForm } from '@/components/common/TargetSearchForm';
@@ -34,10 +36,12 @@ import {
   ExternalRelationshipsSection,
   HistoricalSection,
   IpAndAsnSection,
+  PqcReadinessSection,
   RegistrationSection,
   SubdomainsSection,
   TechnologiesSection,
   ThreatIntelSection,
+  TyposquattingSection,
 } from '@/components/osint/OsintModulesView';
 import { OverviewCards } from '@/components/osint/OverviewCards';
 import { RelationshipGraphView } from '@/components/osint/RelationshipGraphView';
@@ -55,6 +59,7 @@ type SectionId =
   | 'registration'
   | 'dns'
   | 'subdomains'
+  | 'typosquats'
   | 'ip'
   | 'asn'
   | 'certificates'
@@ -64,6 +69,7 @@ type SectionId =
   | 'threats'
   | 'exposure'
   | 'historical'
+  | 'pqc'
   | 'graph';
 
 const NAV_SECTIONS: Array<{
@@ -77,6 +83,7 @@ const NAV_SECTIONS: Array<{
   { id: 'registration', label: 'Domain Registration', icon: FileText, group: 'osint' },
   { id: 'dns', label: 'DNS Intelligence', icon: Globe, group: 'osint' },
   { id: 'subdomains', label: 'Subdomains', icon: Layers, group: 'osint' },
+  { id: 'typosquats', label: 'Lookalike Domains', icon: CopyCheck, group: 'osint' },
   { id: 'ip', label: 'IP Intelligence', icon: Server, group: 'osint' },
   { id: 'asn', label: 'ASN Intelligence', icon: Network, group: 'osint' },
   { id: 'certificates', label: 'Certificates', icon: Lock, group: 'osint' },
@@ -86,11 +93,15 @@ const NAV_SECTIONS: Array<{
   { id: 'threats', label: 'Threat Intelligence', icon: ShieldAlert, group: 'osint' },
   { id: 'exposure', label: 'Exposure Intelligence', icon: Shield, group: 'osint' },
   { id: 'historical', label: 'Historical Intelligence', icon: History, group: 'osint' },
+  { id: 'pqc', label: 'PQC Readiness', icon: KeyRound, group: 'osint' },
   { id: 'graph', label: 'Relationship Graph', icon: Network, group: 'osint' },
 ];
 
 export function AnalysisPage() {
   const { target: rawTargetParam = '' } = useParams<{ target: string }>();
+  const [searchParams] = useSearchParams();
+  const requestedMode = searchParams.get('mode') === 'osint' ? 'osint' : 'health';
+
   const decodedTarget = useMemo(() => {
     try {
       return decodeURIComponent(rawTargetParam);
@@ -102,9 +113,16 @@ export function AnalysisPage() {
   const validation = useMemo(() => validateTarget(decodedTarget), [decodedTarget]);
   const validTarget = validation.ok && validation.target ? validation.target : null;
 
-  const [activeSection, setActiveSection] = useState<SectionId>('overview');
-  const [experienceMode, setExperienceMode] = useState<'osint' | 'health'>('osint');
+  const [experienceMode, setExperienceMode] = useState<'health' | 'osint'>(requestedMode);
+  const [activeSection, setActiveSection] = useState<SectionId>(
+    requestedMode === 'osint' ? 'overview' : 'health',
+  );
   const [showSourcesPanel, setShowSourcesPanel] = useState(false);
+
+  useEffect(() => {
+    setExperienceMode(requestedMode);
+    setActiveSection(requestedMode === 'osint' ? 'overview' : 'health');
+  }, [requestedMode, rawTargetParam]);
 
   const { data, isLoading, isFetching, isError, error, refetch } = useDomainAnalysis(validTarget);
 
@@ -225,11 +243,22 @@ export function AnalysisPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => data && exportAnalysisAsJson(data.analysis)}
+                onClick={() => data && exportAnalysisAsJson(data.analysis, false)}
                 disabled={!data}
               >
                 <Download className="h-3.5 w-3.5" />
                 Export JSON
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => data && exportAnalysisAsJson(data.analysis, true)}
+                disabled={!data}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                PQC Signed
               </Button>
 
               <Button
@@ -268,7 +297,7 @@ export function AnalysisPage() {
           </div>
 
           <div className="max-w-xl">
-            <TargetSearchForm initialValue={validTarget.normalized} compact />
+            <TargetSearchForm initialValue={validTarget.normalized} compact mode={experienceMode} />
           </div>
 
           {showSourcesPanel && data && (
@@ -339,7 +368,19 @@ export function AnalysisPage() {
             </CardContent>
           </Card>
         ) : experienceMode === 'health' ? (
-          <DomainHealthView indicators={data.analysis.healthIndicators} />
+          <div className="space-y-4">
+            <DomainHealthView indicators={data.analysis.healthIndicators} />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleModeSwitch('osint')}
+              >
+                Switch to Domain OSINT &amp; Relationship Graph
+              </Button>
+            </div>
+          </div>
         ) : (
           <div className="flex flex-col gap-6 lg:flex-row">
             {/* Mobile Section Selector */}
@@ -414,6 +455,7 @@ export function AnalysisPage() {
                   wildcardDetected={data.wildcardDetected}
                 />
               )}
+              {activeSection === 'typosquats' && <TyposquattingSection analysis={data.analysis} />}
               {activeSection === 'ip' && <IpAndAsnSection analysis={data.analysis} mode="ip" />}
               {activeSection === 'asn' && <IpAndAsnSection analysis={data.analysis} mode="asn" />}
               {activeSection === 'certificates' && <CertificatesSection analysis={data.analysis} />}
@@ -425,6 +467,7 @@ export function AnalysisPage() {
               {activeSection === 'threats' && <ThreatIntelSection analysis={data.analysis} />}
               {activeSection === 'exposure' && <ExposureSection analysis={data.analysis} />}
               {activeSection === 'historical' && <HistoricalSection analysis={data.analysis} />}
+              {activeSection === 'pqc' && <PqcReadinessSection analysis={data.analysis} />}
               {activeSection === 'graph' && (
                 <RelationshipGraphView
                   targetName={validTarget.normalized}

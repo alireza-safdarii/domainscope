@@ -29,10 +29,44 @@ const DNS_RECORD_TYPES: Array<{ typeName: string; typeCode: number }> = [
 const TYPE_CODE_TO_NAME = new Map<number, string>([
   ...DNS_RECORD_TYPES.map((t) => [t.typeCode, t.typeName] as const),
   [12, 'PTR'],
-  [46, 'RRSIG'],
   [43, 'DS'],
+  [46, 'RRSIG'],
   [48, 'DNSKEY'],
+  [52, 'TLSA'],
 ]);
+
+interface DohEndpoint {
+  name: string;
+  buildUrl: (name: string, typeName: string) => string;
+  headers?: Record<string, string>;
+}
+
+const DOH_ENDPOINTS: DohEndpoint[] = [
+  {
+    name: 'Google DoH',
+    buildUrl: (name, typeName) =>
+      `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`,
+  },
+  {
+    name: 'Cloudflare DoH',
+    buildUrl: (name, typeName) =>
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`,
+    headers: { Accept: 'application/dns-json' },
+  },
+  {
+    name: 'Mozilla Cloudflare DoH',
+    buildUrl: (name, typeName) =>
+      `https://mozilla.cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`,
+    headers: { Accept: 'application/dns-json' },
+  },
+  {
+    name: 'AliDNS DoH',
+    buildUrl: (name, typeName) =>
+      `https://dns.alidns.com/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}`,
+  },
+];
+
+let preferredEndpointIndex = 0;
 
 function normalizeDnsData(raw: string, typeName: string): string {
   const cleaned = raw.trim();
@@ -47,64 +81,51 @@ async function queryDohRecord(
   typeName: string,
   signal?: AbortSignal,
 ): Promise<{ entries: DnsRecordEntry[]; adFlag?: boolean; resolver: string; error?: string }> {
-  const googleUrl = `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`;
-  const googleRes = await fetchJsonWithGuard<GoogleDnsResponse>(googleUrl, {
-    timeoutMs: 6500,
-    maxRetries: 1,
-    signal,
-  });
+  const order = [
+    ...DOH_ENDPOINTS.slice(preferredEndpointIndex),
+    ...DOH_ENDPOINTS.slice(0, preferredEndpointIndex),
+  ];
 
-  if (googleRes.ok && googleRes.data) {
-    const answers = googleRes.data.Answer ?? [];
-    const entries: DnsRecordEntry[] = answers
-      .map((ans) => {
-        const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? `TYPE${ans.type}`;
-        return {
-          name: ans.name.replace(/\.$/, ''),
-          type: ans.type,
-          typeName: resolvedType,
-          ttl: ans.TTL,
-          data: normalizeDnsData(ans.data, resolvedType),
-          resolver: 'Google DoH',
-          adFlag: googleRes.data?.AD,
-        };
-      })
-      .filter((entry) => entry.typeName === typeName);
-    return { entries, adFlag: googleRes.data.AD, resolver: 'Google DoH' };
-  }
+  let lastError = 'DNS lookup failed.';
+  for (const endpoint of order) {
+    if (signal?.aborted) break;
+    const res = await fetchJsonWithGuard<GoogleDnsResponse>(endpoint.buildUrl(name, typeName), {
+      headers: endpoint.headers,
+      timeoutMs: 6500,
+      maxRetries: 0,
+      signal,
+    });
 
-  // Fallback to Cloudflare DoH
-  const cfUrl = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(typeName)}&do=1`;
-  const cfRes = await fetchJsonWithGuard<GoogleDnsResponse>(cfUrl, {
-    headers: { Accept: 'application/dns-json' },
-    timeoutMs: 6500,
-    maxRetries: 0,
-    signal,
-  });
+    if (res.ok && res.data && typeof res.data.Status === 'number') {
+      const idx = DOH_ENDPOINTS.indexOf(endpoint);
+      if (idx >= 0) preferredEndpointIndex = idx;
 
-  if (cfRes.ok && cfRes.data) {
-    const answers = cfRes.data.Answer ?? [];
-    const entries: DnsRecordEntry[] = answers
-      .map((ans) => {
-        const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? `TYPE${ans.type}`;
-        return {
-          name: ans.name.replace(/\.$/, ''),
-          type: ans.type,
-          typeName: resolvedType,
-          ttl: ans.TTL,
-          data: normalizeDnsData(ans.data, resolvedType),
-          resolver: 'Cloudflare DoH',
-          adFlag: cfRes.data?.AD,
-        };
-      })
-      .filter((entry) => entry.typeName === typeName);
-    return { entries, adFlag: cfRes.data.AD, resolver: 'Cloudflare DoH' };
+      const answers = res.data.Answer ?? [];
+      const entries: DnsRecordEntry[] = answers
+        .map((ans) => {
+          const resolvedType = TYPE_CODE_TO_NAME.get(ans.type) ?? `TYPE${ans.type}`;
+          return {
+            name: ans.name.replace(/\.$/, ''),
+            type: ans.type,
+            typeName: resolvedType,
+            ttl: ans.TTL,
+            data: normalizeDnsData(ans.data, resolvedType),
+            resolver: endpoint.name,
+            adFlag: res.data?.AD,
+          };
+        })
+        .filter((entry) => entry.typeName === typeName);
+
+      return { entries, adFlag: res.data.AD, resolver: endpoint.name };
+    }
+
+    lastError = res.error ?? lastError;
   }
 
   return {
     entries: [],
-    resolver: 'Google DoH / Cloudflare DoH',
-    error: googleRes.error ?? cfRes.error ?? 'DNS lookup failed.',
+    resolver: 'Public DoH Resolvers',
+    error: lastError,
   };
 }
 
@@ -151,7 +172,7 @@ export async function queryAllDomainDns(
     return {
       value: null,
       status: 'error',
-      source: 'Google DoH & Cloudflare DoH',
+      source: 'Google / Cloudflare / Mozilla / AliDNS DoH',
       sourceUrl: 'https://dns.google/',
       timestamp,
       confidence: 'unknown',

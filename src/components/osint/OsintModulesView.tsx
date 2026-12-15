@@ -1,4 +1,12 @@
-import { AlertTriangle, ExternalLink, Info, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  ExternalLink,
+  Info,
+  KeyRound,
+  ShieldAlert,
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import type { EmailAnalysisResult } from '@/modules/osint/email-analysis';
@@ -10,6 +18,19 @@ function UnavailableNotice({ source, error }: { source: string; error?: string }
       <p className="font-medium text-foreground">Data Unavailable ({source})</p>
       <p className="mt-1 text-xs">{error ?? 'No public data returned for this target.'}</p>
     </div>
+  );
+}
+
+function IocPivotLink({ target, className = '' }: { target: string; className?: string }) {
+  return (
+    <Link
+      to={`/analyze/${encodeURIComponent(target)}`}
+      title={`Pivot to ${target}`}
+      className={`inline-flex items-center gap-0.5 font-mono text-accent hover:underline ${className}`}
+    >
+      <span>{target}</span>
+      <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+    </Link>
   );
 }
 
@@ -76,7 +97,11 @@ export function RegistrationSection({ analysis }: { analysis: DomainScopeAnalysi
                 </p>
                 <ul className="space-y-1 font-mono text-xs text-foreground">
                   {rdap.nameservers.length > 0 ? (
-                    rdap.nameservers.map((ns) => <li key={ns}>{ns}</li>)
+                    rdap.nameservers.map((ns) => (
+                      <li key={ns}>
+                        <IocPivotLink target={ns} />
+                      </li>
+                    ))
                   ) : (
                     <li className="text-muted-foreground">Unknown</li>
                   )}
@@ -106,64 +131,149 @@ export function RegistrationSection({ analysis }: { analysis: DomainScopeAnalysi
 
 export function DnsSection({ analysis }: { analysis: DomainScopeAnalysis }) {
   const dns = analysis.dns.value;
+  const audit = analysis.dnsAudit;
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle>DNS Intelligence</CardTitle>
-            <CardDescription>
-              Resolvers: {dns?.resolversUsed.join(', ') || analysis.dns.source}
-            </CardDescription>
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>DNS Intelligence</CardTitle>
+              <CardDescription>
+                Resolvers: {dns?.resolversUsed.join(', ') || analysis.dns.source}
+              </CardDescription>
+            </div>
+            {dns && (
+              <Badge variant={dns.dnssecValidated ? 'clean' : 'unknown'}>
+                DNSSEC AD:{' '}
+                {dns.dnssecValidated === true
+                  ? 'Validated'
+                  : dns.dnssecValidated === false
+                    ? 'Not Validated'
+                    : 'Unknown'}
+              </Badge>
+            )}
           </div>
-          {dns && (
-            <Badge variant={dns.dnssecValidated ? 'clean' : 'unknown'}>
-              DNSSEC AD:{' '}
-              {dns.dnssecValidated === true
-                ? 'Validated'
-                : dns.dnssecValidated === false
-                  ? 'Not Validated'
-                  : 'Unknown'}
-            </Badge>
-          )}
-        </div>
-      </CardHeader>
-      <CardContent>
-        {!dns ? (
-          <UnavailableNotice source={analysis.dns.source} error={analysis.dns.error} />
-        ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {Object.entries(dns.records).map(([typeName, entries]) => (
-              <div key={typeName} className="rounded-lg border border-border bg-surface p-3.5">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-mono text-xs font-semibold text-accent">{typeName}</span>
-                  <span className="text-[11px] text-muted-foreground">
-                    {entries.length} record(s)
-                  </span>
+        </CardHeader>
+        <CardContent>
+          {!dns ? (
+            <UnavailableNotice source={analysis.dns.source} error={analysis.dns.error} />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {Object.entries(dns.records).map(([typeName, entries]) => (
+                <div key={typeName} className="rounded-lg border border-border bg-surface p-3.5">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="font-mono text-xs font-semibold text-accent">{typeName}</span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {entries.length} record(s)
+                    </span>
+                  </div>
+                  {entries.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No {typeName} records found.</p>
+                  ) : (
+                    <ul className="space-y-1.5 font-mono text-xs text-foreground">
+                      {entries.map((entry, idx) => (
+                        <li
+                          key={`${entry.data}-${idx}`}
+                          className="break-all border-b border-border/50 pb-1 last:border-none"
+                        >
+                          {typeName === 'A' || typeName === 'AAAA' ? (
+                            <IocPivotLink target={entry.data} />
+                          ) : (
+                            <span>{entry.data}</span>
+                          )}
+                          <span className="ml-2 text-[10px] text-muted-foreground">
+                            TTL {entry.ttl}s
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                {entries.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No {typeName} records found.</p>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {audit && (
+        <Card>
+          <CardHeader>
+            <CardTitle>DNS Security &amp; Resilience Audit</CardTitle>
+            <CardDescription>
+              Nameserver ASN diversity, CAA policy enforcement, and DNSSEC cryptographic algorithms.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
+            <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">NS ASN Diversity</span>
+                {audit.nsDiversity.singlePointOfFailure === true ? (
+                  <Badge variant="warning">Single ASN</Badge>
+                ) : audit.nsDiversity.singlePointOfFailure === false ? (
+                  <Badge variant="clean">{audit.nsDiversity.distinctAsnCount} ASNs</Badge>
                 ) : (
-                  <ul className="space-y-1.5 font-mono text-xs text-foreground">
-                    {entries.map((entry, idx) => (
-                      <li
-                        key={`${entry.data}-${idx}`}
-                        className="break-all border-b border-border/50 pb-1 last:border-none"
-                      >
-                        <span>{entry.data}</span>
-                        <span className="ml-2 text-[10px] text-muted-foreground">
-                          TTL {entry.ttl}s
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <Badge variant="unknown">Unknown</Badge>
                 )}
               </div>
-            ))}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+              <ul className="space-y-1 text-muted-foreground font-mono">
+                {audit.nsDiversity.nameservers.map((ns) => (
+                  <li key={ns.host} className="break-all">
+                    <IocPivotLink target={ns.host} />
+                    {ns.asn ? ` (AS${ns.asn})` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">CAA Policy</span>
+                <Badge variant={audit.caaPolicies.length > 0 ? 'clean' : 'warning'}>
+                  {audit.caaPolicies.length > 0 ? 'Configured' : 'Missing'}
+                </Badge>
+              </div>
+              {audit.caaPolicies.length === 0 ? (
+                <p className="text-muted-foreground">
+                  No CAA records restrict which Certificate Authorities may issue certificates.
+                </p>
+              ) : (
+                <ul className="space-y-1 font-mono text-foreground">
+                  {audit.caaPolicies.map((c, idx) => (
+                    <li key={`${c.tag}-${idx}`} className="break-all">
+                      {c.tag}: {c.value}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-foreground">DNSSEC Keys &amp; DS</span>
+                <Badge variant={audit.dnssecDsCount > 0 ? 'clean' : 'unknown'}>
+                  {audit.dnssecDsCount} DS
+                </Badge>
+              </div>
+              {audit.dnssecAlgorithms.length === 0 ? (
+                <p className="text-muted-foreground">No DNSKEY algorithms observed.</p>
+              ) : (
+                <ul className="space-y-1">
+                  {audit.dnssecAlgorithms.map((alg) => (
+                    <li key={alg.algorithmId} className="flex items-center justify-between gap-2">
+                      <span className="text-foreground">{alg.name}</span>
+                      <Badge variant={alg.strength === 'strong' ? 'clean' : 'warning'}>
+                        {alg.strength}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
   );
 }
 
@@ -183,7 +293,7 @@ export function SubdomainsSection({
             <CardTitle>Passive Subdomain Intelligence</CardTitle>
             <CardDescription>
               Collected passively via Certificate Transparency &amp; AlienVault OTX (no brute-force
-              scanning).
+              scanning). Click any hostname or IP to pivot.
             </CardDescription>
           </div>
           <Badge variant={wildcardDetected ? 'warning' : 'default'}>
@@ -220,10 +330,16 @@ export function SubdomainsSection({
               <tbody className="divide-y divide-border/60">
                 {subs.slice(0, 60).map((s) => (
                   <tr key={s.hostname}>
-                    <td className="py-2 pr-3 font-mono text-foreground">{s.hostname}</td>
+                    <td className="py-2 pr-3">
+                      <IocPivotLink target={s.hostname} />
+                    </td>
                     <td className="py-2 pr-3">
                       {s.resolves === true ? (
-                        <span className="text-success font-mono">{s.resolvedIps.join(', ')}</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {s.resolvedIps.map((ip) => (
+                            <IocPivotLink key={ip} target={ip} className="text-success" />
+                          ))}
+                        </div>
                       ) : s.resolves === false ? (
                         <span className="text-muted-foreground">Unresolved</span>
                       ) : (
@@ -247,6 +363,64 @@ export function SubdomainsSection({
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function TyposquattingSection({ analysis }: { analysis: DomainScopeAnalysis }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Lookalike &amp; Typosquatting Detection</CardTitle>
+        <CardDescription>
+          Checks a bounded set of high-probability domain permutations via DNS-over-HTTPS for
+          actively resolving impersonation or phishing lookalikes.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {analysis.target.kind !== 'domain' ? (
+          <p className="text-sm text-muted-foreground">
+            Lookalike permutation detection applies to domain targets.
+          </p>
+        ) : analysis.typosquats.length === 0 ? (
+          <div className="rounded-lg border border-success/30 bg-success/5 p-4 text-sm text-foreground">
+            None of the checked bounded lookalike permutations currently resolve in public DNS.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border text-muted-foreground">
+                <tr>
+                  <th className="py-2 pr-3">Resolving Lookalike</th>
+                  <th className="py-2 pr-3">Mutation</th>
+                  <th className="py-2 pr-3">Resolved IPs</th>
+                  <th className="py-2">MX Active</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {analysis.typosquats.map((item) => (
+                  <tr key={item.candidate}>
+                    <td className="py-2 pr-3">
+                      <IocPivotLink target={item.candidate} />
+                    </td>
+                    <td className="py-2 pr-3">
+                      <Badge variant="warning">{item.mutationType}</Badge>
+                    </td>
+                    <td className="py-2 pr-3 font-mono text-muted-foreground">
+                      {item.ips.join(', ')}
+                    </td>
+                    <td className="py-2">
+                      <Badge variant={item.hasMx ? 'problem' : 'default'}>
+                        {item.hasMx ? 'MX Configured' : 'No MX'}
+                      </Badge>
                     </td>
                   </tr>
                 ))}
@@ -285,7 +459,7 @@ export function IpAndAsnSection({
               className="rounded-lg border border-border bg-surface p-4 space-y-2 text-sm"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-base font-semibold text-foreground">{ip.ip}</span>
+                <IocPivotLink target={ip.ip} className="text-base font-semibold" />
                 <div className="flex flex-wrap gap-1.5">
                   <Badge>IPv{ip.version}</Badge>
                   {ip.asn && <Badge variant="accent">AS{ip.asn}</Badge>}
@@ -409,8 +583,11 @@ export function EmailSection({ email }: { email: EmailAnalysisResult | null }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Email Infrastructure Intelligence</CardTitle>
-        <CardDescription>Passive DNS analysis only (no SMTP probing performed).</CardDescription>
+        <CardTitle>Email Infrastructure &amp; Transport Security</CardTitle>
+        <CardDescription>
+          Passive DNS analysis for MX, SPF (including RFC 7208 10-lookup check), DKIM, DMARC,
+          MTA-STS, TLS-RPT, BIMI, and DANE TLSA.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {!email ? (
@@ -421,8 +598,10 @@ export function EmailSection({ email }: { email: EmailAnalysisResult | null }) {
         ) : (
           <>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
-              <div className="rounded-lg border border-border bg-surface p-3.5 space-y-1.5">
-                <p className="font-semibold text-foreground">Authentication Records</p>
+              <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2">
+                <p className="font-semibold text-foreground">
+                  Authentication &amp; SPF Lookup Budget
+                </p>
                 <p>
                   <span className="text-muted-foreground">Provider Inference:</span>{' '}
                   {email.emailProviderGuess ?? 'Unknown / Custom'}
@@ -431,6 +610,25 @@ export function EmailSection({ email }: { email: EmailAnalysisResult | null }) {
                   <span className="text-muted-foreground">SPF ({email.spfQualifier}):</span>{' '}
                   <span className="font-mono">{email.spfRecord ?? 'Missing'}</span>
                 </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-muted-foreground">SPF DNS Lookups (RFC 7208):</span>
+                  <Badge
+                    variant={
+                      email.spfExceedsLimit
+                        ? 'problem'
+                        : email.spfLookupCount >= 8
+                          ? 'warning'
+                          : 'clean'
+                    }
+                  >
+                    {email.spfLookupCount} / 10
+                  </Badge>
+                </div>
+                {email.spfIncludedDomains.length > 0 && (
+                  <p className="text-muted-foreground break-all">
+                    SPF Includes: {email.spfIncludedDomains.join(', ')}
+                  </p>
+                )}
                 <p className="break-all">
                   <span className="text-muted-foreground">DMARC (p={email.dmarcPolicy}):</span>{' '}
                   <span className="font-mono">{email.dmarcRecord ?? 'Missing'}</span>
@@ -443,21 +641,44 @@ export function EmailSection({ email }: { email: EmailAnalysisResult | null }) {
                 </p>
               </div>
 
-              <div className="rounded-lg border border-border bg-surface p-3.5 space-y-1.5">
-                <p className="font-semibold text-foreground">MX &amp; PTR Mapping</p>
+              <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2">
+                <p className="font-semibold text-foreground">
+                  MX, PTR &amp; Modern Transport Extensions
+                </p>
                 {email.mxRecords.length === 0 ? (
                   <p className="text-muted-foreground">No MX records found.</p>
                 ) : (
                   <ul className="space-y-1.5 font-mono">
                     {email.mxRecords.map((mx) => (
                       <li key={`${mx.priority}-${mx.exchange}`} className="break-all">
-                        [{mx.priority}] {mx.exchange}
+                        [{mx.priority}] <IocPivotLink target={mx.exchange} />
                         {mx.ips.length > 0 && ` → ${mx.ips.join(', ')}`}
                         {mx.ptrs.length > 0 && ` (PTR: ${mx.ptrs.join(', ')})`}
                       </li>
                     ))}
                   </ul>
                 )}
+
+                <div className="border-t border-border pt-2 space-y-1">
+                  <p>
+                    <span className="text-muted-foreground">MTA-STS (_mta-sts):</span>{' '}
+                    <span className="font-mono">{email.mtaStsRecord ?? 'Not configured'}</span>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">TLS-RPT (_smtp._tls):</span>{' '}
+                    <span className="font-mono">{email.tlsRptRecord ?? 'Not configured'}</span>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">BIMI (default._bimi):</span>{' '}
+                    <span className="font-mono">{email.bimiRecord ?? 'Not configured'}</span>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">DANE TLSA (_25._tcp):</span>{' '}
+                    {email.daneTlsaRecords.length > 0
+                      ? `${email.daneTlsaRecords.length} record(s) found`
+                      : 'Not configured'}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -636,19 +857,40 @@ export function ThreatIntelSection({ analysis }: { analysis: DomainScopeAnalysis
 }
 
 export function ExposureSection({ analysis }: { analysis: DomainScopeAnalysis }) {
-  const { openServices, danglingSubdomains, securityPostureWarnings, unavailableChecks } =
-    analysis.exposure;
+  const {
+    openServices,
+    danglingSubdomains,
+    securityPostureWarnings,
+    unavailableChecks,
+    originExposureClues,
+  } = analysis.exposure;
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Passive Exposure Intelligence</CardTitle>
+        <CardTitle>Passive Exposure &amp; Origin Intelligence</CardTitle>
         <CardDescription>
-          Passive datasets only (Shodan InternetDB, MDN Observatory, dangling CNAME checks). Zero
-          active port scanning or intrusive probing.
+          Passive datasets only (Shodan InternetDB, MDN Observatory, dangling CNAME checks, passive
+          origin IP clues). Zero active port scanning or intrusive probing.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-xs">
+        {originExposureClues.length > 0 && (
+          <div className="rounded-lg border border-warning/40 bg-warning/5 p-3.5 space-y-2">
+            <p className="font-semibold text-warning">
+              Passive CDN Origin Exposure Clues ({originExposureClues.length})
+            </p>
+            {originExposureClues.map((clue) => (
+              <div key={`${clue.indicator}-${clue.ip}`} className="space-y-0.5">
+                <p className="text-foreground">
+                  <strong>{clue.indicator}</strong> → <IocPivotLink target={clue.ip} />
+                </p>
+                <p className="text-muted-foreground">{clue.evidence}</p>
+              </div>
+            ))}
+          </div>
+        )}
+
         {danglingSubdomains.length > 0 && (
           <div className="rounded-lg border border-warning/40 bg-warning/5 p-3.5 space-y-1.5">
             <p className="font-semibold text-warning">Potential Dangling DNS Indicators</p>
@@ -745,6 +987,68 @@ export function HistoricalSection({ analysis }: { analysis: DomainScopeAnalysis 
             ))}
           </div>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function PqcReadinessSection({ analysis }: { analysis: DomainScopeAnalysis }) {
+  const pqc = analysis.pqcReadiness;
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <KeyRound className="h-5 w-5 text-accent" aria-hidden="true" />
+          <CardTitle>Post-Quantum Cryptography (PQC) Readiness</CardTitle>
+        </div>
+        <CardDescription>
+          Evaluates observable PQC signals and provides client-side FIPS 204 (ML-DSA-65) report
+          integrity signing via @noble/post-quantum.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 text-xs">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-lg border border-border bg-surface p-3.5">
+            <p className="text-muted-foreground">InternetDB PQC Tag</p>
+            <div className="mt-1.5">
+              <Badge variant={pqc.shodanPqcTagged ? 'clean' : 'unknown'}>
+                {pqc.shodanPqcTagged ? 'Observed' : 'Not Tagged'}
+              </Badge>
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-surface p-3.5">
+            <p className="text-muted-foreground">DNSSEC Algorithm Posture</p>
+            <div className="mt-1.5">
+              <Badge
+                variant={
+                  pqc.dnssecModernCrypto === true
+                    ? 'clean'
+                    : pqc.dnssecModernCrypto === false
+                      ? 'warning'
+                      : 'unknown'
+                }
+              >
+                {pqc.dnssecModernCrypto === true
+                  ? 'Modern ECDSA/SHA-256+'
+                  : pqc.dnssecModernCrypto === false
+                    ? 'Legacy SHA-1'
+                    : 'Unknown'}
+              </Badge>
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-surface p-3.5">
+            <p className="text-muted-foreground">Client Report Signing</p>
+            <div className="mt-1.5">
+              <Badge variant="accent">{pqc.clientReportSigning}</Badge>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-border bg-background/70 p-3 text-muted-foreground space-y-1">
+          {pqc.notes.map((n) => (
+            <p key={n}>• {n}</p>
+          ))}
+        </div>
       </CardContent>
     </Card>
   );

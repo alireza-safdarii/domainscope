@@ -1,15 +1,23 @@
 import type { DnsQueryBundle } from '@/types/intelligence';
 import { queryPtrRecord, queryTxtRecord, resolveHostBasic } from '@/providers/google-dns';
+import { fetchJsonWithGuard } from '@/utils/http';
 
 export interface EmailAnalysisResult {
   mxRecords: Array<{ priority: number; exchange: string; ips: string[]; ptrs: string[] }>;
   spfRecord: string | null;
   spfQualifier:
     'hardfail (-all)' | 'softfail (~all)' | 'neutral (?all)' | 'pass (+all)' | 'missing' | 'custom';
+  spfLookupCount: number;
+  spfExceedsLimit: boolean;
+  spfIncludedDomains: string[];
   dmarcRecord: string | null;
   dmarcPolicy: 'reject' | 'quarantine' | 'none' | 'missing';
   dkimSelectorsFound: Array<{ selector: string; record: string }>;
   dkimCheckedSelectors: string[];
+  mtaStsRecord: string | null;
+  tlsRptRecord: string | null;
+  bimiRecord: string | null;
+  daneTlsaRecords: Array<{ mxHost: string; record: string }>;
   emailProviderGuess: string | null;
   mxIpReputationTargets: string[];
   notes: string[];
@@ -58,6 +66,68 @@ function inferEmailProvider(mxHosts: string[], spf: string | null): string | nul
   return null;
 }
 
+export async function countSpfDnsLookups(
+  initialSpf: string | null,
+  signal?: AbortSignal,
+): Promise<{ lookupCount: number; includedDomains: string[] }> {
+  if (!initialSpf) return { lookupCount: 0, includedDomains: [] };
+
+  let lookupCount = 0;
+  const visited = new Set<string>();
+  const includedDomains: string[] = [];
+
+  async function walk(record: string, depth: number): Promise<void> {
+    if (depth > 5 || lookupCount > 15 || signal?.aborted) return;
+    const tokens = record.trim().split(/\s+/);
+    const nextIncludes: string[] = [];
+
+    for (const tok of tokens) {
+      const lower = tok.toLowerCase();
+      if (lower.startsWith('include:')) {
+        lookupCount += 1;
+        const target = tok.slice(8).trim().toLowerCase();
+        if (target && !visited.has(target)) {
+          visited.add(target);
+          includedDomains.push(target);
+          nextIncludes.push(target);
+        }
+      } else if (lower.startsWith('redirect=')) {
+        lookupCount += 1;
+        const target = tok.slice(9).trim().toLowerCase();
+        if (target && !visited.has(target)) {
+          visited.add(target);
+          includedDomains.push(target);
+          nextIncludes.push(target);
+        }
+      } else if (/^(?:\+|-|~|\?)?(?:a|mx|ptr|exists)(?::|\/|$)/.test(lower)) {
+        lookupCount += 1;
+      }
+    }
+
+    await Promise.allSettled(
+      nextIncludes.map(async (dom) => {
+        const txts = await queryTxtRecord(dom, signal).catch(() => [] as string[]);
+        const subSpf = txts.find((t) => /^v=spf1\b/i.test(t.trim()));
+        if (subSpf) {
+          await walk(subSpf, depth + 1);
+        }
+      }),
+    );
+  }
+
+  await walk(initialSpf, 0);
+  return { lookupCount, includedDomains };
+}
+
+async function queryTlsaRecord(mxHost: string, signal?: AbortSignal): Promise<string[]> {
+  const res = await fetchJsonWithGuard<{ Answer?: Array<{ type: number; data: string }> }>(
+    `https://dns.google/resolve?name=${encodeURIComponent(`_25._tcp.${mxHost}`)}&type=TLSA`,
+    { timeoutMs: 4500, maxRetries: 0, signal },
+  );
+  if (!res.ok || !res.data?.Answer) return [];
+  return res.data.Answer.filter((a) => a.type === 52).map((a) => a.data);
+}
+
 export async function analyzeEmailInfrastructure(
   domain: string,
   dns: DnsQueryBundle | null,
@@ -77,16 +147,26 @@ export async function analyzeEmailInfrastructure(
   const txtRecords = (dns?.records.TXT ?? []).map((t) => t.data);
   const spfRecord = txtRecords.find((t) => /^v=spf1\b/i.test(t.trim())) ?? null;
 
-  const [dmarcTxts, ...dkimResults] = await Promise.all([
-    queryTxtRecord(`_dmarc.${domain}`, signal).catch(() => [] as string[]),
-    ...COMMON_DKIM_SELECTORS.map((sel) =>
-      queryTxtRecord(`${sel}._domainkey.${domain}`, signal)
-        .then((txts) => ({ selector: sel, txts }))
-        .catch(() => ({ selector: sel, txts: [] as string[] })),
-    ),
-  ]);
+  const [dmarcTxts, mtaStsTxts, tlsRptTxts, bimiTxts, spfStats, ...dkimResults] = await Promise.all(
+    [
+      queryTxtRecord(`_dmarc.${domain}`, signal).catch(() => [] as string[]),
+      queryTxtRecord(`_mta-sts.${domain}`, signal).catch(() => [] as string[]),
+      queryTxtRecord(`_smtp._tls.${domain}`, signal).catch(() => [] as string[]),
+      queryTxtRecord(`default._bimi.${domain}`, signal).catch(() => [] as string[]),
+      countSpfDnsLookups(spfRecord, signal),
+      ...COMMON_DKIM_SELECTORS.map((sel) =>
+        queryTxtRecord(`${sel}._domainkey.${domain}`, signal)
+          .then((txts) => ({ selector: sel, txts }))
+          .catch(() => ({ selector: sel, txts: [] as string[] })),
+      ),
+    ],
+  );
 
   const dmarcRecord = dmarcTxts.find((t) => /^v=DMARC1\b/i.test(t.trim())) ?? null;
+  const mtaStsRecord = mtaStsTxts.find((t) => /^v=STSv1\b/i.test(t.trim())) ?? null;
+  const tlsRptRecord = tlsRptTxts.find((t) => /^v=TLSRPTv1\b/i.test(t.trim())) ?? null;
+  const bimiRecord = bimiTxts.find((t) => /^v=BIMI1\b/i.test(t.trim())) ?? null;
+
   const dkimSelectorsFound = dkimResults
     .map((item) => {
       const match = item.txts.find((t) => /v=DKIM1|p=/i.test(t));
@@ -94,16 +174,23 @@ export async function analyzeEmailInfrastructure(
     })
     .filter((item): item is { selector: string; record: string } => item !== null);
 
-  // Resolve top 3 MX host IPs and PTR records passively via DoH (no SMTP probing)
+  // Resolve top 3 MX host IPs, PTR, and DANE TLSA records passively via DoH (no SMTP probing)
   const mxRecords: EmailAnalysisResult['mxRecords'] = [];
   const mxIpSet = new Set<string>();
+  const daneTlsaRecords: Array<{ mxHost: string; record: string }> = [];
 
   await Promise.all(
     mxParsed.slice(0, 3).map(async (mx) => {
-      const resolved = await resolveHostBasic(mx.exchange, signal).catch(() => ({
-        resolves: false,
-        ips: [] as string[],
-      }));
+      const [resolved, tlsa] = await Promise.all([
+        resolveHostBasic(mx.exchange, signal).catch(() => ({
+          resolves: false,
+          ips: [] as string[],
+        })),
+        queryTlsaRecord(mx.exchange, signal).catch(() => [] as string[]),
+      ]);
+      for (const rec of tlsa) {
+        daneTlsaRecords.push({ mxHost: mx.exchange, record: rec });
+      }
       const firstIp = resolved.ips[0];
       const ptrs = firstIp ? await queryPtrRecord(firstIp, signal).catch(() => [] as string[]) : [];
       resolved.ips.forEach((ip) => mxIpSet.add(ip));
@@ -132,10 +219,17 @@ export async function analyzeEmailInfrastructure(
     mxRecords,
     spfRecord,
     spfQualifier: parseSpfQualifier(spfRecord),
+    spfLookupCount: spfStats.lookupCount,
+    spfExceedsLimit: spfStats.lookupCount > 10,
+    spfIncludedDomains: spfStats.includedDomains,
     dmarcRecord,
     dmarcPolicy: parseDmarcPolicy(dmarcRecord),
     dkimSelectorsFound,
     dkimCheckedSelectors: COMMON_DKIM_SELECTORS,
+    mtaStsRecord,
+    tlsRptRecord,
+    bimiRecord,
+    daneTlsaRecords,
     emailProviderGuess: inferEmailProvider(
       mxParsed.map((m) => m.exchange),
       spfRecord,

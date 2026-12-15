@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateDomainHealth } from '@/modules/health/evaluate-health';
 import { buildRelationshipGraph } from '@/modules/osint/relationship-graph';
-import { computeSha3_512Digest } from '@/utils/export-report';
-import type { ProviderResult } from '@/types/intelligence';
+import { generateBoundedPermutations } from '@/modules/osint/typosquat-analysis';
+import { computeSha3_512Digest, createSignedReportEnvelope } from '@/utils/export-report';
+import type { DomainScopeAnalysis, ProviderResult } from '@/types/intelligence';
 
 const VALID_STATUSES = new Set(['Clean', 'Warning', 'Problem', 'Unknown']);
 
@@ -19,8 +20,8 @@ function emptyRes<T>(source: string): ProviderResult<T> {
   };
 }
 
-describe('Domain Health Evaluation & Relationship Graph', () => {
-  it('returns exactly 4 health indicators with valid statuses and Unknown on missing data', () => {
+describe('Domain Health Evaluation, Lookalikes, PQC Signing & Graph', () => {
+  it('returns exactly 4 health indicators with Unknown on DNS/provider failure (no false Problem)', () => {
     const indicators = evaluateDomainHealth({
       kind: 'domain',
       targetName: 'example.com',
@@ -29,7 +30,25 @@ describe('Domain Health Evaluation & Relationship Graph', () => {
       observatory: emptyRes('MDN Observatory'),
       ips: emptyRes('RIPEstat'),
       reputation: emptyRes('OTX'),
-      email: null,
+      email: {
+        mxRecords: [],
+        spfRecord: null,
+        spfQualifier: 'missing',
+        spfLookupCount: 0,
+        spfExceedsLimit: false,
+        spfIncludedDomains: [],
+        dmarcRecord: null,
+        dmarcPolicy: 'missing',
+        dkimSelectorsFound: [],
+        dkimCheckedSelectors: [],
+        mtaStsRecord: null,
+        tlsRptRecord: null,
+        bimiRecord: null,
+        daneTlsaRecords: [],
+        emailProviderGuess: null,
+        mxIpReputationTargets: [],
+        notes: [],
+      },
     });
 
     expect(indicators).toHaveLength(4);
@@ -87,10 +106,57 @@ describe('Domain Health Evaluation & Relationship Graph', () => {
     );
   });
 
-  it('computes deterministic SHA3-512 integrity digests', () => {
+  it('generates bounded lookalike domain permutations excluding the target itself', () => {
+    const perms = generateBoundedPermutations('example.com');
+    expect(perms.length).toBeGreaterThan(5);
+    expect(perms.length).toBeLessThanOrEqual(22);
+    expect(perms.some((p) => p.candidate === 'example.com')).toBe(false);
+    expect(perms.some((p) => p.candidate === 'example.net')).toBe(true);
+  });
+
+  it('computes deterministic SHA3-512 digests and valid ML-DSA-65 signed report envelopes', () => {
     const d1 = computeSha3_512Digest('domainscope-test');
     const d2 = computeSha3_512Digest('domainscope-test');
     expect(d1).toBe(d2);
     expect(d1).toHaveLength(128);
+
+    const minimalAnalysis: DomainScopeAnalysis = {
+      target: { raw: 'iana.org', normalized: 'iana.org', kind: 'domain', apexDomain: 'iana.org' },
+      analyzedAt: '2026-12-15T00:00:00Z',
+      healthIndicators: [],
+      dns: emptyRes('DoH'),
+      rdap: emptyRes('RDAP'),
+      certificates: emptyRes('CT'),
+      subdomains: emptyRes('CT'),
+      ips: emptyRes('RIPEstat'),
+      observatory: emptyRes('MDN'),
+      threats: emptyRes('OTX'),
+      technologies: [],
+      externalRelationships: [],
+      historical: emptyRes('History'),
+      exposure: {
+        openServices: [],
+        danglingSubdomains: [],
+        securityPostureWarnings: [],
+        unavailableChecks: [],
+        originExposureClues: [],
+      },
+      typosquats: [],
+      dnsAudit: null,
+      pqcReadiness: {
+        shodanPqcTagged: false,
+        dnssecModernCrypto: null,
+        clientReportSigning: 'ML-DSA-65 + SHA3-512',
+        notes: [],
+      },
+      graph: { nodes: [], edges: [] },
+      unavailableProviders: [],
+      sourcesUsed: [],
+    };
+
+    const envelope = createSignedReportEnvelope(minimalAnalysis, true);
+    expect(envelope.integrity.pqcSignature?.algorithm).toBe('ML-DSA-65 (FIPS 204)');
+    expect(envelope.integrity.pqcSignature?.selfVerified).toBe(true);
+    expect(envelope.integrity.pqcSignature?.signatureHex.length).toBeGreaterThan(100);
   });
 });

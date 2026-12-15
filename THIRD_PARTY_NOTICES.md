@@ -14,6 +14,7 @@ DomainScope uses the following open-source libraries and references. All origina
 | Radix UI Primitives | https://github.com/radix-ui/primitives | MIT | Accessible Tooltip, Tabs, and Dialog primitives | Wrapped with DomainScope dark theme styles |
 | tldts | https://github.com/remusao/tldts | MIT | Public Suffix List (PSL) domain/subdomain parsing | Used via npm package unmodified |
 | @noble/hashes | https://github.com/paulmillr/noble-hashes | MIT | Audited SHA3-512 cryptographic digest for exported reports | Used via npm package unmodified |
+| @noble/post-quantum | https://github.com/paulmillr/noble-post-quantum | MIT | Audited FIPS 204 ML-DSA-65 report signing & verification | Used via npm package unmodified |
 | class-variance-authority | https://github.com/joe-bell/cva | Apache-2.0 | Component variant styling | Used via npm package unmodified |
 | clsx | https://github.com/lukeed/clsx | MIT | Conditional className utility | Used via npm package unmodified |
 | tailwind-merge | https://github.com/dcastil/tailwind-merge | MIT | Tailwind CSS class conflict resolution | Used via npm package unmodified |

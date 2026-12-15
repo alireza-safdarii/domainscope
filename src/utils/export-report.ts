@@ -1,5 +1,6 @@
 import { sha3_512 } from '@noble/hashes/sha3';
 import { bytesToHex } from '@noble/hashes/utils';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import type { DomainScopeAnalysis } from '@/types/intelligence';
 
 export function computeSha3_512Digest(content: string): string {
@@ -7,32 +8,82 @@ export function computeSha3_512Digest(content: string): string {
   return bytesToHex(sha3_512(bytes));
 }
 
-export function exportAnalysisAsJson(analysis: DomainScopeAnalysis): void {
+export interface SignedReportEnvelope {
+  schema: 'domainscope-report/v1';
+  integrity: {
+    algorithm: 'SHA3-512';
+    digest: string;
+    pqcSignature?: {
+      algorithm: 'ML-DSA-65 (FIPS 204)';
+      publicKeyHex: string;
+      signatureHex: string;
+      selfVerified: boolean;
+      note: string;
+    };
+  };
+  analysis: DomainScopeAnalysis;
+}
+
+export function createSignedReportEnvelope(
+  analysis: DomainScopeAnalysis,
+  withMlDsa = false,
+): SignedReportEnvelope {
   const payload = JSON.stringify(analysis, null, 2);
-  const sha3_512Digest = computeSha3_512Digest(payload);
-  const envelope = JSON.stringify(
-    {
+  const sha3Digest = computeSha3_512Digest(payload);
+
+  if (!withMlDsa) {
+    return {
       schema: 'domainscope-report/v1',
       integrity: {
         algorithm: 'SHA3-512',
-        digest: sha3_512Digest,
-        note: 'Client-side integrity digest computed via @noble/hashes.',
+        digest: sha3Digest,
       },
       analysis,
-    },
-    null,
-    2,
-  );
+    };
+  }
 
-  const blob = new Blob([envelope], { type: 'application/json;charset=utf-8' });
+  const keys = ml_dsa65.keygen();
+  const digestBytes = new TextEncoder().encode(sha3Digest);
+  const signature = ml_dsa65.sign(digestBytes, keys.secretKey);
+  const selfVerified = ml_dsa65.verify(signature, digestBytes, keys.publicKey);
+
+  return {
+    schema: 'domainscope-report/v1',
+    integrity: {
+      algorithm: 'SHA3-512',
+      digest: sha3Digest,
+      pqcSignature: {
+        algorithm: 'ML-DSA-65 (FIPS 204)',
+        publicKeyHex: bytesToHex(keys.publicKey),
+        signatureHex: bytesToHex(signature),
+        selfVerified,
+        note: 'Ephemeral session ML-DSA-65 signature over the SHA3-512 report digest via @noble/post-quantum.',
+      },
+    },
+    analysis,
+  };
+}
+
+function triggerDownload(content: string, mime: string, filename: string): void {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `domainscope-${analysis.target.normalized.replace(/[^a-z0-9.-]/gi, '_')}.json`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+export function exportAnalysisAsJson(analysis: DomainScopeAnalysis, signedPqc = false): void {
+  const envelope = createSignedReportEnvelope(analysis, signedPqc);
+  const suffix = signedPqc ? '-pqc-signed.json' : '.json';
+  triggerDownload(
+    JSON.stringify(envelope, null, 2),
+    'application/json;charset=utf-8',
+    `domainscope-${analysis.target.normalized.replace(/[^a-z0-9.-]/gi, '_')}${suffix}`,
+  );
 }
 
 export function exportAnalysisAsMarkdown(analysis: DomainScopeAnalysis): void {
@@ -56,6 +107,15 @@ export function exportAnalysisAsMarkdown(analysis: DomainScopeAnalysis): void {
         )
       : ['- No public IP intelligence collected.']),
     '',
+    '## Active Lookalike / Typosquatting Candidates',
+    '',
+    ...(analysis.typosquats.length > 0
+      ? analysis.typosquats.map(
+          (t) =>
+            `- **${t.candidate}** (${t.mutationType}) → ${t.ips.join(', ')}${t.hasMx ? ' [MX active]' : ''}`,
+        )
+      : ['- No resolving lookalike permutations detected in bounded set.']),
+    '',
     '## Threat Intelligence',
     '',
     ...(analysis.threats.value && analysis.threats.value.length > 0
@@ -74,13 +134,9 @@ export function exportAnalysisAsMarkdown(analysis: DomainScopeAnalysis): void {
   const digest = computeSha3_512Digest(markdown);
   const full = `${markdown}\n\n---\nSHA3-512 Digest: \`${digest}\`\n`;
 
-  const blob = new Blob([full], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `domainscope-${analysis.target.normalized.replace(/[^a-z0-9.-]/gi, '_')}.md`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerDownload(
+    full,
+    'text/markdown;charset=utf-8',
+    `domainscope-${analysis.target.normalized.replace(/[^a-z0-9.-]/gi, '_')}.md`,
+  );
 }
