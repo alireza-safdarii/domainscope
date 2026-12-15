@@ -11,8 +11,12 @@ import { analyzePassiveSubdomains, type SubdomainBundle } from '@/modules/osint/
 import { analyzeTyposquats } from '@/modules/osint/typosquat-analysis';
 import {
   enrichCvesWithEpssAndCircl,
+  queryCirclVendorProductCves,
+  queryHackerTargetHostSearch,
+  queryHibpBreachesCatalog,
   queryTrancoRank,
   queryWaybackSnapshot,
+  type HostSearchEntry,
 } from '@/providers/enrichment';
 import { queryCertificateTransparency } from '@/providers/crt-sh';
 import { queryAllDomainDns } from '@/providers/google-dns';
@@ -22,27 +26,62 @@ import { queryRdapDomain } from '@/providers/rdap';
 import { queryThreatAndReputation } from '@/providers/reputation';
 import { detectTechnologiesAndRelationships } from '@/providers/technology';
 import type {
+  BreachFinding,
   CertTransparencyEntry,
   CveEnrichmentInfo,
   DnsAuditResult,
   DnsQueryBundle,
   DomainScopeAnalysis,
   HistoricalEvent,
+  ModuleLoadStatus,
   ObservatoryData,
   ProviderResult,
   RdapDomainData,
+  SectionId,
   SubdomainFinding,
   ThreatFinding,
   TrancoRankInfo,
   TyposquatFinding,
   ValidatedTarget,
 } from '@/types/intelligence';
+import { computeScanDiff, getPreviousSnapshot, saveAnalysisSnapshot } from '@/utils/storage';
 import { parseIpv4Bytes, parseIpv6Groups } from '@/utils/validation';
 
 export interface FullAnalysisBundle {
   analysis: DomainScopeAnalysis;
   email: EmailAnalysisResult | null;
   wildcardDetected: boolean | null;
+}
+
+export type SectionStatusMap = Record<SectionId, ModuleLoadStatus>;
+
+export interface AnalysisProgressPayload {
+  bundle: FullAnalysisBundle;
+  sectionStatuses: SectionStatusMap;
+}
+
+export function createInitialSectionStatuses(isDomain: boolean): SectionStatusMap {
+  return {
+    overview: 'loading',
+    health: 'loading',
+    registration: isDomain ? 'loading' : 'success',
+    dns: isDomain ? 'loading' : 'success',
+    subdomains: isDomain ? 'loading' : 'success',
+    typosquats: isDomain ? 'loading' : 'success',
+    ip: 'loading',
+    asn: 'loading',
+    certificates: isDomain ? 'loading' : 'success',
+    email: isDomain ? 'loading' : 'success',
+    technologies: 'loading',
+    relationships: 'loading',
+    threats: 'loading',
+    breaches: isDomain ? 'loading' : 'success',
+    exposure: 'loading',
+    historical: 'loading',
+    pqc: 'loading',
+    tools: 'success',
+    graph: 'loading',
+  };
 }
 
 function emptyProviderResult<T>(
@@ -62,15 +101,23 @@ function emptyProviderResult<T>(
   };
 }
 
+function mapProviderToTick(res: ProviderResult<unknown>): ModuleLoadStatus {
+  if (res.status === 'ok') return 'success';
+  if (res.status === 'partial') return 'warning';
+  return 'error';
+}
+
 export async function runDomainScopeAnalysis(
   target: ValidatedTarget,
   signal?: AbortSignal,
+  onProgress?: (payload: AnalysisProgressPayload) => void,
 ): Promise<FullAnalysisBundle> {
   const analyzedAt = new Date().toISOString();
   const apexDomain = target.apexDomain ?? target.normalized;
+  const statuses = createInitialSectionStatuses(target.kind === 'domain');
 
   let dnsResult: ProviderResult<DnsQueryBundle> = emptyProviderResult(
-    'DoH',
+    'DoH / NetworkCalc DNS',
     'DNS lookups apply to domain targets.',
   );
   let rdapResult: ProviderResult<RdapDomainData> = emptyProviderResult(
@@ -85,19 +132,112 @@ export async function runDomainScopeAnalysis(
     'MDN HTTP Observatory v2',
     'HTTP Observatory applies to domain targets.',
   );
+  let breachResult: ProviderResult<BreachFinding[]> = emptyProviderResult(
+    'Have I Been Pwned Public Breaches',
+    'Breach domain lookup applies to domain targets.',
+  );
+  let hostSearchItems: HostSearchEntry[] = [];
+  let subdomainResult: ProviderResult<SubdomainFinding[]> = emptyProviderResult(
+    'CT + OTX + HackerTarget HostSearch',
+    'Subdomain discovery applies to domain targets.',
+  );
+  let ipBundleResult: ProviderResult<
+    DomainScopeAnalysis['ips']['value'] extends infer U ? NonNullable<U> : never
+  > = emptyProviderResult('RIPEstat / GeoJS / Shodan', 'Loading IP intelligence...');
+  let repProviderResult: ProviderResult<ThreatFinding[]> = emptyProviderResult(
+    'AlienVault OTX / OpenPhish',
+    'Loading threat intelligence...',
+  );
+  let historicalProviderResult: ProviderResult<HistoricalEvent[]> = emptyProviderResult(
+    'Historical Timeline',
+    'Loading historical intelligence...',
+  );
+  let emailAnalysis: EmailAnalysisResult | null = null;
+  let dnsAudit: DnsAuditResult | null = null;
+  let typosquats: TyposquatFinding[] = [];
+  let trancoRank: TrancoRankInfo | null = null;
+  let wildcardDetected: boolean | null = null;
+  let cveEnrichments: Record<string, CveEnrichmentInfo> = {};
 
+  const emitSnapshot = (extra: Partial<DomainScopeAnalysis> = {}): FullAnalysisBundle => {
+    const bundle: FullAnalysisBundle = {
+      analysis: {
+        target,
+        analyzedAt,
+        healthIndicators: extra.healthIndicators ?? [],
+        dns: dnsResult,
+        rdap: rdapResult,
+        certificates: certResult,
+        subdomains: subdomainResult,
+        ips: ipBundleResult,
+        observatory: obsResult,
+        threats: repProviderResult,
+        breaches: breachResult,
+        technologies: extra.technologies ?? [],
+        externalRelationships: extra.externalRelationships ?? [],
+        historical: historicalProviderResult,
+        exposure: extra.exposure ?? {
+          openServices: [],
+          danglingSubdomains: [],
+          securityPostureWarnings: [],
+          unavailableChecks: [],
+          originExposureClues: [],
+        },
+        typosquats,
+        dnsAudit,
+        pqcReadiness: extra.pqcReadiness ?? {
+          shodanPqcTagged: false,
+          dnssecModernCrypto: null,
+          clientReportSigning: 'ML-DSA-65 + SHA3-512',
+          notes: [],
+        },
+        trancoRank,
+        cveEnrichments,
+        scanDiff: extra.scanDiff ?? null,
+        graph: extra.graph ?? { nodes: [], edges: [] },
+        unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
+        sourcesUsed: extra.sourcesUsed ?? [],
+      },
+      email: emailAnalysis,
+      wildcardDetected,
+    };
+    onProgress?.({ bundle, sectionStatuses: { ...statuses } });
+    return bundle;
+  };
+
+  emitSnapshot();
+
+  // Stage 1: Independent non-blocking telemetry
   if (target.kind === 'domain') {
-    const [dnsOutcome, rdapOutcome, certOutcome, obsOutcome] = await Promise.allSettled([
-      queryAllDomainDns(target.normalized, signal),
-      queryRdapDomain(apexDomain, signal),
-      queryCertificateTransparency(apexDomain, signal),
-      queryMdnObservatory(target.normalized, signal),
+    await Promise.allSettled([
+      queryAllDomainDns(target.normalized, signal).then((res) => {
+        dnsResult = res;
+        statuses.dns = mapProviderToTick(res);
+        emitSnapshot();
+      }),
+      queryRdapDomain(apexDomain, signal).then((res) => {
+        rdapResult = res;
+        statuses.registration = mapProviderToTick(res);
+        emitSnapshot();
+      }),
+      queryCertificateTransparency(apexDomain, signal).then((res) => {
+        certResult = res;
+        statuses.certificates = mapProviderToTick(res);
+        emitSnapshot();
+      }),
+      queryMdnObservatory(target.normalized, signal).then((res) => {
+        obsResult = res;
+        emitSnapshot();
+      }),
+      queryHibpBreachesCatalog(apexDomain, signal).then((res) => {
+        breachResult = res;
+        statuses.breaches = mapProviderToTick(res);
+        emitSnapshot();
+      }),
+      queryHackerTargetHostSearch(apexDomain, signal).then((items) => {
+        hostSearchItems = items;
+      }),
     ]);
-
-    if (dnsOutcome.status === 'fulfilled') dnsResult = dnsOutcome.value;
-    if (rdapOutcome.status === 'fulfilled') rdapResult = rdapOutcome.value;
-    if (certOutcome.status === 'fulfilled') certResult = certOutcome.value;
-    if (obsOutcome.status === 'fulfilled') obsResult = obsOutcome.value;
   }
 
   const resolvedIps =
@@ -114,6 +254,7 @@ export async function runDomainScopeAnalysis(
 
   const dohAvailable = target.kind !== 'domain' || dnsResult.status !== 'error';
 
+  // Stage 2: Enriched IP/ASN, Threat, Email, DNS Audit, Lookalikes, Tranco, Wayback
   const [
     ipOutcome,
     repOutcome,
@@ -123,61 +264,81 @@ export async function runDomainScopeAnalysis(
     trancoOutcome,
     waybackOutcome,
   ] = await Promise.allSettled([
-    queryIpBundle(resolvedIps, signal),
-    queryThreatAndReputation(target.normalized, target.kind, resolvedIps, signal),
-    target.kind === 'domain'
+    queryIpBundle(resolvedIps, signal).then((bundle) => {
+      ipBundleResult = bundle.result;
+      const tick =
+        bundle.result.status === 'ok'
+          ? 'success'
+          : bundle.result.status === 'partial'
+            ? 'warning'
+            : 'error';
+      statuses.ip = tick;
+      statuses.asn = tick;
+      emitSnapshot();
+      return bundle;
+    }),
+    queryThreatAndReputation(target.normalized, target.kind, resolvedIps, signal).then((res) => {
+      statuses.threats = mapProviderToTick(res);
+      emitSnapshot();
+      return res;
+    }),
+    (target.kind === 'domain'
       ? analyzeEmailInfrastructure(target.normalized, dnsResult.value, signal)
-      : Promise.resolve(null),
-    target.kind === 'domain'
+      : Promise.resolve(null)
+    ).then((res) => {
+      emailAnalysis = res;
+      statuses.email =
+        target.kind !== 'domain' ? 'success' : dnsResult.status === 'error' ? 'error' : 'success';
+      emitSnapshot();
+      return res;
+    }),
+    (target.kind === 'domain'
       ? auditDnsSecurity(target.normalized, dnsResult.value, signal)
-      : Promise.resolve(null),
-    target.kind === 'domain' && dohAvailable
+      : Promise.resolve(null)
+    ).then((res) => {
+      dnsAudit = res;
+      return res;
+    }),
+    (target.kind === 'domain' && dohAvailable
       ? analyzeTyposquats(apexDomain, signal)
-      : Promise.resolve([] as TyposquatFinding[]),
-    target.kind === 'domain' ? queryTrancoRank(apexDomain, signal) : Promise.resolve(null),
+      : Promise.resolve([] as TyposquatFinding[])
+    ).then((res) => {
+      typosquats = res;
+      statuses.typosquats = !dohAvailable ? 'error' : 'success';
+      emitSnapshot();
+      return res;
+    }),
+    (target.kind === 'domain' ? queryTrancoRank(apexDomain, signal) : Promise.resolve(null)).then(
+      (res) => {
+        trancoRank = res;
+        return res;
+      },
+    ),
     target.kind === 'domain'
       ? queryWaybackSnapshot(target.normalized, signal)
       : Promise.resolve(null),
   ]);
 
-  const ipBundle =
-    ipOutcome.status === 'fulfilled'
-      ? ipOutcome.value
-      : {
-          result: emptyProviderResult<[]>('RIPEstat', 'IP intelligence lookup failed.', 'error'),
-          routingHistory: [] as HistoricalEvent[],
-        };
+  const routingHistory: HistoricalEvent[] =
+    ipOutcome.status === 'fulfilled' ? ipOutcome.value.routingHistory : [];
+  const repValue = repOutcome.status === 'fulfilled' ? repOutcome.value : null;
+  const resolvedEmail = emailOutcome.status === 'fulfilled' ? emailOutcome.value : null;
+  const resolvedDnsAudit = dnsAuditOutcome.status === 'fulfilled' ? dnsAuditOutcome.value : null;
+  const resolvedTyposquats = typosquatOutcome.status === 'fulfilled' ? typosquatOutcome.value : [];
+  const resolvedTranco = trancoOutcome.status === 'fulfilled' ? trancoOutcome.value : null;
+  const waybackEvent = waybackOutcome.status === 'fulfilled' ? waybackOutcome.value : null;
 
-  const repResult =
-    repOutcome.status === 'fulfilled'
-      ? repOutcome.value
-      : emptyProviderResult<never>(
-          'AlienVault OTX / StopForumSpam',
-          'Reputation lookup failed.',
-          'error',
-        );
-
-  const emailAnalysis = emailOutcome.status === 'fulfilled' ? emailOutcome.value : null;
-  const dnsAudit: DnsAuditResult | null =
-    dnsAuditOutcome.status === 'fulfilled' ? dnsAuditOutcome.value : null;
-  const typosquats: TyposquatFinding[] =
-    typosquatOutcome.status === 'fulfilled' ? typosquatOutcome.value : [];
-  const trancoRank: TrancoRankInfo | null =
-    trancoOutcome.status === 'fulfilled' ? trancoOutcome.value : null;
-  const waybackEvent: HistoricalEvent | null =
-    waybackOutcome.status === 'fulfilled' ? waybackOutcome.value : null;
-
-  let subdomainResult: ProviderResult<SubdomainFinding[]> = emptyProviderResult(
-    'CT + OTX Passive DNS',
-    'Subdomain discovery applies to domain targets.',
-  );
-  let wildcardDetected: boolean | null = null;
+  emailAnalysis = resolvedEmail;
+  dnsAudit = resolvedDnsAudit;
+  typosquats = resolvedTyposquats;
+  trancoRank = resolvedTranco;
 
   if (target.kind === 'domain') {
     const subBundle: ProviderResult<SubdomainBundle> = await analyzePassiveSubdomains({
       apexDomain,
       certificates: certResult.value ?? [],
-      otxSubdomains: repResult.value?.passiveSubdomains ?? [],
+      otxSubdomains: repValue?.value?.passiveSubdomains ?? [],
+      hostSearchSubdomains: hostSearchItems,
       skipDohResolution: !dohAvailable,
       signal,
     });
@@ -186,10 +347,16 @@ export async function runDomainScopeAnalysis(
       ...subBundle,
       value: subBundle.value?.findings ?? [],
     };
+    statuses.subdomains =
+      subdomainResult.status === 'ok'
+        ? 'success'
+        : subdomainResult.status === 'partial'
+          ? 'warning'
+          : 'error';
   }
 
   const certs = certResult.value ?? [];
-  const ipItems = ipBundle.result.value ?? [];
+  const ipItems = ipBundleResult.value ?? [];
   const subItems = subdomainResult.value ?? [];
 
   const { technologies, relationships } = detectTechnologiesAndRelationships({
@@ -199,11 +366,43 @@ export async function runDomainScopeAnalysis(
     observatory: obsResult.value,
   });
 
+  // Correlate CVEs & EPSS for detected IP CVEs + up to 2 CPE vendor/product pairs via CIRCL CVE API
   const allCves = Array.from(new Set(ipItems.flatMap((i) => i.cves)));
-  const cveEnrichments: Record<string, CveEnrichmentInfo> =
+  cveEnrichments =
     allCves.length > 0 ? await enrichCvesWithEpssAndCircl(allCves, signal).catch(() => ({})) : {};
 
-  const threatsList: ThreatFinding[] = [...(repResult.value?.findings ?? [])];
+  const cpeTechs = technologies.filter((t) => Boolean(t.cpe)).slice(0, 2);
+  await Promise.allSettled(
+    cpeTechs.map(async (tech) => {
+      const cpeParts = (tech.cpe ?? '').split(':');
+      const vendor = cpeParts[3];
+      const product = cpeParts[4];
+      const matchedIpCves = ipItems
+        .filter((ip) => ip.cpes.includes(tech.cpe ?? ''))
+        .flatMap((ip) => ip.cves);
+      const uniqueIpCves = Array.from(new Set(matchedIpCves)).slice(0, 5);
+      if (uniqueIpCves.length > 0) {
+        tech.associatedCves = uniqueIpCves.map((cve) => ({
+          cve,
+          cvss: cveEnrichments[cve]?.cvss,
+          summary: cveEnrichments[cve]?.summary,
+          epssScore: cveEnrichments[cve]?.epssScore,
+        }));
+      } else if (vendor && product) {
+        const circlMatches = await queryCirclVendorProductCves(vendor, product, signal).catch(
+          () => [],
+        );
+        if (circlMatches.length > 0) {
+          tech.associatedCves = circlMatches;
+        }
+      }
+    }),
+  );
+
+  statuses.technologies = 'success';
+  statuses.relationships = 'success';
+
+  const threatsList: ThreatFinding[] = [...(repValue?.value?.findings ?? [])];
   for (const ip of ipItems) {
     if (ip.torRelay?.running) {
       threatsList.push({
@@ -238,22 +437,37 @@ export async function runDomainScopeAnalysis(
     }
   }
 
-  const threatsProviderResult: ProviderResult<ThreatFinding[]> = {
+  for (const breach of breachResult.value ?? []) {
+    threatsList.push({
+      id: `breach-${breach.name}`,
+      category: 'pulse',
+      classification: breach.isVerified ? 'confirmed' : 'indicator',
+      title: `Public Breach Record: ${breach.title} (${breach.breachDate})`,
+      description: `Have I Been Pwned lists ${breach.domain} in the ${breach.title} breach${breach.pwnCount ? ` (${breach.pwnCount.toLocaleString()} accounts)` : ''}. Exposed classes: ${breach.dataClasses.join(', ') || 'Unknown'}.`,
+      source: breach.source,
+      timestamp: breach.breachDate,
+      referenceUrl: breach.referenceUrl,
+      tags: ['breach', 'hibp'],
+    });
+  }
+
+  repProviderResult = {
     value: threatsList,
-    status: repResult.status === 'error' && ipItems.length === 0 ? 'error' : repResult.status,
-    source: repResult.source,
-    sourceUrl: repResult.sourceUrl,
+    status:
+      repValue?.status === 'error' && ipItems.length === 0 ? 'error' : (repValue?.status ?? 'ok'),
+    source: repValue?.source ?? 'AlienVault OTX + OpenPhish Public Feed',
+    sourceUrl: repValue?.sourceUrl,
     timestamp: analyzedAt,
-    confidence: repResult.confidence,
-    availability: repResult.availability,
-    error: repResult.error,
-    evidence: repResult.evidence,
+    confidence: repValue?.confidence ?? 'medium',
+    availability: repValue?.availability ?? 'available',
+    error: repValue?.error,
+    evidence: repValue?.evidence ?? [],
   };
 
   const historicalEvents: HistoricalEvent[] = [
     ...(waybackEvent ? [waybackEvent] : []),
-    ...ipBundle.routingHistory,
-    ...(repResult.value?.passiveDnsHistory ?? []),
+    ...routingHistory,
+    ...(repValue?.value?.passiveDnsHistory ?? []),
     ...certs.slice(0, 20).map((c) => ({
       category: 'Certificate' as const,
       timestamp: c.notBefore ?? c.notAfter ?? analyzedAt,
@@ -263,15 +477,16 @@ export async function runDomainScopeAnalysis(
     })),
   ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
-  const historicalResult: ProviderResult<HistoricalEvent[]> = {
+  historicalProviderResult = {
     value: historicalEvents,
     status: historicalEvents.length > 0 ? 'ok' : 'partial',
-    source: 'CT Logs + OTX Passive DNS + RIPEstat Routing History',
+    source: 'CT Logs + Wayback + RIPEstat Routing History',
     timestamp: analyzedAt,
     confidence: historicalEvents.length > 0 ? 'medium' : 'unknown',
     availability: 'available',
     evidence: [`Aggregated ${historicalEvents.length} historical timeline event(s).`],
   };
+  statuses.historical = historicalEvents.length > 0 ? 'success' : 'warning';
 
   const danglingSubdomains = subItems.filter((s) => Boolean(s.danglingIndicator));
   const securityPostureWarnings: string[] = [];
@@ -304,13 +519,14 @@ export async function runDomainScopeAnalysis(
           historical: historicalEvents,
         })
       : [];
+  statuses.exposure = 'success';
 
   const shodanPqcTagged = ipItems.some((ip) =>
     ip.tags.some((t) => t.toLowerCase().includes('pqc')),
   );
   const dnssecModernCrypto =
-    dnsAudit && dnsAudit.dnssecAlgorithms.length > 0
-      ? dnsAudit.dnssecAlgorithms.every((a) => a.strength === 'strong')
+    resolvedDnsAudit && resolvedDnsAudit.dnssecAlgorithms.length > 0
+      ? resolvedDnsAudit.dnssecAlgorithms.every((a) => a.strength === 'strong')
       : null;
 
   const pqcReadiness = {
@@ -329,6 +545,7 @@ export async function runDomainScopeAnalysis(
       'DomainScope supports client-side ML-DSA-65 (FIPS 204) + SHA3-512 signing for exported JSON reports via @noble/post-quantum.',
     ],
   };
+  statuses.pqc = 'success';
 
   const healthIndicators = evaluateDomainHealth({
     kind: target.kind,
@@ -336,11 +553,16 @@ export async function runDomainScopeAnalysis(
     dns: dnsResult,
     certificates: certResult,
     observatory: obsResult,
-    ips: ipBundle.result,
-    reputation: repResult,
-    email: emailAnalysis,
-    trancoRank,
+    ips: ipBundleResult,
+    reputation: repValue ?? emptyProviderResult('OTX', 'Unavailable'),
+    email: resolvedEmail,
+    trancoRank: resolvedTranco,
   });
+  statuses.health = healthIndicators.some((h) => h.status === 'Problem')
+    ? 'error'
+    : healthIndicators.every((h) => h.status === 'Unknown')
+      ? 'warning'
+      : 'success';
 
   const graph = buildRelationshipGraph({
     target,
@@ -348,11 +570,13 @@ export async function runDomainScopeAnalysis(
     subdomains: subItems,
     ips: ipItems,
     certificates: certs,
-    email: emailAnalysis,
+    email: resolvedEmail,
     technologies,
     relationships,
     threats: threatsList,
   });
+  statuses.graph = graph.nodes.length > 0 ? 'success' : 'warning';
+  statuses.overview = 'success';
 
   const sourcesUsed = [
     ...(target.kind === 'domain'
@@ -361,59 +585,64 @@ export async function runDomainScopeAnalysis(
           { name: rdapResult.source, status: rdapResult.status, timestamp: rdapResult.timestamp },
           { name: certResult.source, status: certResult.status, timestamp: certResult.timestamp },
           { name: obsResult.source, status: obsResult.status, timestamp: obsResult.timestamp },
+          {
+            name: breachResult.source,
+            status: breachResult.status,
+            timestamp: breachResult.timestamp,
+          },
         ]
       : []),
     {
-      name: ipBundle.result.source,
-      status: ipBundle.result.status,
-      timestamp: ipBundle.result.timestamp,
+      name: ipBundleResult.source,
+      status: ipBundleResult.status,
+      timestamp: ipBundleResult.timestamp,
     },
-    { name: repResult.source, status: repResult.status, timestamp: repResult.timestamp },
+    {
+      name: repProviderResult.source,
+      status: repProviderResult.status,
+      timestamp: repProviderResult.timestamp,
+    },
   ];
 
-  return {
-    analysis: {
-      target,
-      analyzedAt,
-      healthIndicators,
-      dns: dnsResult,
-      rdap: rdapResult,
-      certificates: certResult,
+  const previousSnap = getPreviousSnapshot(target.normalized);
+  const scanDiff = computeScanDiff(
+    {
+      ips: ipBundleResult,
       subdomains: subdomainResult,
-      ips: ipBundle.result,
-      observatory: obsResult,
-      threats: threatsProviderResult,
-      technologies,
-      externalRelationships: relationships,
-      historical: historicalResult,
-      exposure: {
-        openServices: ipItems.flatMap((ip) =>
-          ip.openPorts.map((port) => ({
-            ip: ip.ip,
-            port,
-            cpes: ip.cpes,
-            cves: ip.cves,
-            source: 'Shodan InternetDB',
-          })),
-        ),
-        danglingSubdomains,
-        securityPostureWarnings,
-        unavailableChecks: [
-          'Active port scanning and banner grabbing are prohibited/impossible in browser JavaScript.',
-          'Publicly indexed document search (e.g., search-engine dorking) requires private APIs or server scraping.',
-        ],
-        originExposureClues,
-      },
-      typosquats,
-      dnsAudit,
-      pqcReadiness,
-      trancoRank,
-      cveEnrichments,
-      graph,
-      unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
-      sourcesUsed,
+      certificates: certResult,
+      dns: dnsResult,
     },
-    email: emailAnalysis,
-    wildcardDetected,
-  };
+    previousSnap,
+  );
+
+  const finalBundle = emitSnapshot({
+    healthIndicators,
+    technologies,
+    externalRelationships: relationships,
+    exposure: {
+      openServices: ipItems.flatMap((ip) =>
+        ip.openPorts.map((port) => ({
+          ip: ip.ip,
+          port,
+          cpes: ip.cpes,
+          cves: ip.cves,
+          source: 'Shodan InternetDB',
+        })),
+      ),
+      danglingSubdomains,
+      securityPostureWarnings,
+      unavailableChecks: [
+        'Active port scanning and banner grabbing are prohibited/impossible in browser JavaScript.',
+        'Direct third-party HTML/robots.txt/header crawling is blocked by browser CORS unless the destination opts in; use the Header Lab or passive MDN Observatory.',
+      ],
+      originExposureClues,
+    },
+    pqcReadiness,
+    scanDiff,
+    graph,
+    sourcesUsed,
+  });
+
+  saveAnalysisSnapshot(finalBundle.analysis);
+  return finalBundle;
 }

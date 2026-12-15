@@ -102,6 +102,32 @@ interface RipeRoutingConsistencyResponse {
   };
 }
 
+interface RipeAsnNeighboursResponse {
+  data?: {
+    neighbour_counts?: { left?: number; right?: number; uncertain?: number };
+    neighbours?: Array<{ asn?: number; type?: string; power?: number }>;
+  };
+}
+
+interface RipeMaxMindGeoResponse {
+  data?: {
+    located_resources?: Array<{
+      locations?: Array<{
+        country?: string;
+        city?: string;
+        latitude?: number;
+        longitude?: number;
+      }>;
+    }>;
+  };
+}
+
+interface RipeWhoisResponse {
+  data?: {
+    records?: Array<Array<{ key?: string; value?: string }>>;
+  };
+}
+
 export function parseHackerTargetReverseIp(raw: string): {
   domains: string[];
   status: 'ok' | 'rate_limited' | 'none' | 'error';
@@ -139,36 +165,53 @@ export async function querySingleIpIntelligence(
   const sources = new Set<string>();
   const routingHistory: HistoricalEvent[] = [];
 
-  const [ptrRes, netInfoRes, geoJsRes, internetDbRes, abuseRes, onionooRes, reverseIpRes] =
-    await Promise.allSettled([
-      queryPtrRecord(ip, signal),
-      fetchJsonWithGuard<RipeNetworkInfo>(
-        `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
-        { timeoutMs: 9000, signal },
-      ),
-      fetchJsonWithGuard<GeoJsResponse>(
-        `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
-        { timeoutMs: 7000, signal },
-      ),
-      fetchJsonWithGuard<InternetDbResponse>(
-        `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
-        { timeoutMs: 7000, maxRetries: 0, signal },
-      ),
-      fetchJsonWithGuard<RipeAbuseContact>(
-        `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
-        { timeoutMs: 9000, signal },
-      ),
-      fetchJsonWithGuard<OnionooResponse>(
-        `https://onionoo.torproject.org/details?search=${encodeURIComponent(ip)}`,
-        { timeoutMs: 6500, maxRetries: 0, signal },
-      ),
-      includeReverseIp
-        ? fetchTextWithGuard(
-            `https://api.hackertarget.com/reverseiplookup/?q=${encodeURIComponent(ip)}`,
-            { timeoutMs: 7000, maxRetries: 0, signal },
-          )
-        : Promise.resolve({ ok: false, status: null, data: null }),
-    ]);
+  const [
+    ptrRes,
+    netInfoRes,
+    geoJsRes,
+    maxMindRes,
+    internetDbRes,
+    abuseRes,
+    onionooRes,
+    whoisRes,
+    reverseIpRes,
+  ] = await Promise.allSettled([
+    queryPtrRecord(ip, signal),
+    fetchJsonWithGuard<RipeNetworkInfo>(
+      `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
+      { timeoutMs: 9000, signal },
+    ),
+    fetchJsonWithGuard<GeoJsResponse>(
+      `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
+      { timeoutMs: 7000, signal },
+    ),
+    fetchJsonWithGuard<RipeMaxMindGeoResponse>(
+      `https://stat.ripe.net/data/maxmind-geo-lite/data.json?resource=${encodeURIComponent(ip)}`,
+      { timeoutMs: 7500, maxRetries: 0, signal },
+    ),
+    fetchJsonWithGuard<InternetDbResponse>(
+      `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
+      { timeoutMs: 7000, maxRetries: 0, signal },
+    ),
+    fetchJsonWithGuard<RipeAbuseContact>(
+      `https://stat.ripe.net/data/abuse-contact-finder/data.json?resource=${encodeURIComponent(ip)}`,
+      { timeoutMs: 9000, signal },
+    ),
+    fetchJsonWithGuard<OnionooResponse>(
+      `https://onionoo.torproject.org/details?search=${encodeURIComponent(ip)}`,
+      { timeoutMs: 6500, maxRetries: 0, signal },
+    ),
+    fetchJsonWithGuard<RipeWhoisResponse>(
+      `https://stat.ripe.net/data/whois/data.json?resource=${encodeURIComponent(ip)}`,
+      { timeoutMs: 7500, maxRetries: 0, signal },
+    ),
+    includeReverseIp
+      ? fetchTextWithGuard(
+          `https://api.hackertarget.com/reverseiplookup/?q=${encodeURIComponent(ip)}`,
+          { timeoutMs: 7000, maxRetries: 0, signal },
+        )
+      : Promise.resolve({ ok: false, status: null, data: null }),
+  ]);
 
   let asn: number | undefined;
   let prefix: string | undefined;
@@ -222,6 +265,44 @@ export async function querySingleIpIntelligence(
     }
   }
 
+  // Enrich missing city / countryCode / coordinates from RIPEstat MaxMind Geo Lite
+  if (maxMindRes.status === 'fulfilled' && maxMindRes.value.ok) {
+    const loc = maxMindRes.value.data?.data?.located_resources?.[0]?.locations?.[0];
+    if (loc) {
+      sources.add('RIPEstat MaxMind');
+      if (!countryCode && loc.country) countryCode = loc.country;
+      if (!country && loc.country) country = loc.country;
+      if (!city && loc.city) city = loc.city;
+      if (latitude === undefined && typeof loc.latitude === 'number') latitude = loc.latitude;
+      if (longitude === undefined && typeof loc.longitude === 'number') longitude = loc.longitude;
+    }
+  }
+
+  let rirWhois: IpIntelligenceData['rirWhois'];
+  if (whoisRes.status === 'fulfilled' && whoisRes.value.ok && whoisRes.value.data?.data?.records) {
+    const flattened = whoisRes.value.data.data.records.flat();
+    const findVal = (key: string) =>
+      flattened.find((r) => r.key?.toLowerCase() === key)?.value?.trim();
+    const mntBy = Array.from(
+      new Set(
+        flattened
+          .filter(
+            (r): r is { key: string; value: string } =>
+              r.key?.toLowerCase() === 'mnt-by' && typeof r.value === 'string',
+          )
+          .map((r) => r.value.trim()),
+      ),
+    );
+    const netname = findVal('netname');
+    const descr = findVal('descr');
+    const whoisCountry = findVal('country');
+    const inetnum = findVal('inetnum') ?? findVal('inet6num');
+    if (netname || descr || inetnum || whoisCountry) {
+      rirWhois = { netname, descr, country: whoisCountry, inetnum, mntBy };
+      if (!countryCode && whoisCountry) countryCode = whoisCountry;
+    }
+  }
+
   let asnName: string | undefined;
   let rpkiStatus: IpIntelligenceData['rpkiStatus'];
   let bgpAnnounced: boolean | null = null;
@@ -229,40 +310,53 @@ export async function querySingleIpIntelligence(
   let announcedPrefixCount: number | undefined;
   let announcedPrefixesSample: string[] | undefined;
   let routingConsistencyOk: boolean | null = null;
+  let asnNeighbours: IpIntelligenceData['asnNeighbours'];
 
   if (asn && prefix) {
-    const [rpkiRes, asRes, routingRes, histRes, peeringDbRes, announcedRes, consistencyRes] =
-      await Promise.allSettled([
-        fetchJsonWithGuard<RipeRpki>(
-          `https://stat.ripe.net/data/rpki-validation/data.json?resource=${asn}&prefix=${encodeURIComponent(prefix)}`,
-          { timeoutMs: 7000, signal },
-        ),
-        fetchJsonWithGuard<RipeAsOverview>(
-          `https://stat.ripe.net/data/as-overview/data.json?resource=AS${asn}`,
-          { timeoutMs: 7000, signal },
-        ),
-        fetchJsonWithGuard<RipeRoutingStatus>(
-          `https://stat.ripe.net/data/routing-status/data.json?resource=${encodeURIComponent(prefix)}`,
-          { timeoutMs: 7000, signal },
-        ),
-        fetchJsonWithGuard<RipeRoutingHistory>(
-          `https://stat.ripe.net/data/routing-history/data.json?resource=${encodeURIComponent(prefix)}`,
-          { timeoutMs: 7500, signal },
-        ),
-        fetchJsonWithGuard<PeeringDbResponse>(`https://www.peeringdb.com/api/net?asn=${asn}`, {
-          timeoutMs: 6500,
-          maxRetries: 0,
-          signal,
-        }),
-        fetchJsonWithGuard<RipeAnnouncedPrefixesResponse>(
-          `https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS${asn}`,
-          { timeoutMs: 6500, maxRetries: 0, signal },
-        ),
-        fetchJsonWithGuard<RipeRoutingConsistencyResponse>(
-          `https://stat.ripe.net/data/as-routing-consistency/data.json?resource=AS${asn}`,
-          { timeoutMs: 6500, maxRetries: 0, signal },
-        ),
-      ]);
+    const [
+      rpkiRes,
+      asRes,
+      routingRes,
+      histRes,
+      peeringDbRes,
+      announcedRes,
+      consistencyRes,
+      neighboursRes,
+    ] = await Promise.allSettled([
+      fetchJsonWithGuard<RipeRpki>(
+        `https://stat.ripe.net/data/rpki-validation/data.json?resource=${asn}&prefix=${encodeURIComponent(prefix)}`,
+        { timeoutMs: 7000, signal },
+      ),
+      fetchJsonWithGuard<RipeAsOverview>(
+        `https://stat.ripe.net/data/as-overview/data.json?resource=AS${asn}`,
+        { timeoutMs: 9000, signal },
+      ),
+      fetchJsonWithGuard<RipeRoutingStatus>(
+        `https://stat.ripe.net/data/routing-status/data.json?resource=${encodeURIComponent(prefix)}`,
+        { timeoutMs: 7000, signal },
+      ),
+      fetchJsonWithGuard<RipeRoutingHistory>(
+        `https://stat.ripe.net/data/routing-history/data.json?resource=${encodeURIComponent(prefix)}`,
+        { timeoutMs: 7500, signal },
+      ),
+      fetchJsonWithGuard<PeeringDbResponse>(`https://www.peeringdb.com/api/net?asn=${asn}`, {
+        timeoutMs: 6500,
+        maxRetries: 0,
+        signal,
+      }),
+      fetchJsonWithGuard<RipeAnnouncedPrefixesResponse>(
+        `https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS${asn}`,
+        { timeoutMs: 6500, maxRetries: 0, signal },
+      ),
+      fetchJsonWithGuard<RipeRoutingConsistencyResponse>(
+        `https://stat.ripe.net/data/as-routing-consistency/data.json?resource=AS${asn}`,
+        { timeoutMs: 6500, maxRetries: 0, signal },
+      ),
+      fetchJsonWithGuard<RipeAsnNeighboursResponse>(
+        `https://stat.ripe.net/data/asn-neighbours/data.json?resource=AS${asn}`,
+        { timeoutMs: 6500, maxRetries: 0, signal },
+      ),
+    ]);
 
     if (rpkiRes.status === 'fulfilled' && rpkiRes.value.ok && rpkiRes.value.data?.data?.status) {
       sources.add('RIPEstat RPKI');
@@ -346,6 +440,41 @@ export async function querySingleIpIntelligence(
       if (items.length > 0) {
         routingConsistencyOk = items.every((p) => p.in_bgp === p.in_whois || p.in_whois);
       }
+    }
+
+    if (
+      neighboursRes.status === 'fulfilled' &&
+      neighboursRes.value.ok &&
+      neighboursRes.value.data?.data?.neighbours
+    ) {
+      const list = neighboursRes.value.data.data.neighbours;
+      const numericNeighbours = list.filter(
+        (n): n is { asn: number; type?: string; power?: number } => typeof n.asn === 'number',
+      );
+      const left = numericNeighbours.filter((n) => n.type === 'left').map((n) => n.asn);
+      const right = numericNeighbours.filter((n) => n.type === 'right').map((n) => n.asn);
+      const peers = numericNeighbours
+        .filter(
+          (n): n is { asn: number; type: string; power?: number } => typeof n.type === 'string',
+        )
+        .sort((a, b) => (b.power ?? 0) - (a.power ?? 0))
+        .slice(0, 12)
+        .map((n) => ({
+          asn: n.asn,
+          type:
+            n.type === 'left'
+              ? ('left' as const)
+              : n.type === 'right'
+                ? ('right' as const)
+                : ('uncertain' as const),
+          power: n.power ?? 0,
+        }));
+      asnNeighbours = {
+        left: Array.from(new Set(left)).slice(0, 10),
+        right: Array.from(new Set(right)).slice(0, 15),
+        uncertain: neighboursRes.value.data.data.neighbour_counts?.uncertain ?? 0,
+        peers,
+      };
     }
   }
 
@@ -454,6 +583,8 @@ export async function querySingleIpIntelligence(
       announcedPrefixCount,
       announcedPrefixesSample,
       routingConsistencyOk,
+      asnNeighbours,
+      rirWhois,
       sources: Array.from(sources),
     },
     routingHistory,

@@ -25,16 +25,30 @@ export async function analyzePassiveSubdomains(params: {
   apexDomain: string;
   certificates: CertTransparencyEntry[];
   otxSubdomains: Array<{ hostname: string; firstSeen?: string; lastSeen?: string; source: string }>;
+  hostSearchSubdomains?: Array<{ hostname: string; ip?: string; source: string }>;
   skipDohResolution?: boolean;
   signal?: AbortSignal;
 }): Promise<ProviderResult<SubdomainBundle>> {
-  const { apexDomain, certificates, otxSubdomains, skipDohResolution = false, signal } = params;
+  const {
+    apexDomain,
+    certificates,
+    otxSubdomains,
+    hostSearchSubdomains = [],
+    skipDohResolution = false,
+    signal,
+  } = params;
   const timestamp = new Date().toISOString();
 
   const map = new Map<string, SubdomainFinding>();
   const suffix = `.${apexDomain.toLowerCase()}`;
 
-  const upsert = (hostnameRaw: string, source: string, firstSeen?: string, lastSeen?: string) => {
+  const upsert = (
+    hostnameRaw: string,
+    source: string,
+    firstSeen?: string,
+    lastSeen?: string,
+    ip?: string,
+  ) => {
     const clean = hostnameRaw.trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
     if (!clean || (clean !== apexDomain && !clean.endsWith(suffix))) return;
     if (clean === apexDomain) return;
@@ -46,8 +60,8 @@ export async function analyzePassiveSubdomains(params: {
         source,
         firstSeen,
         lastSeen,
-        resolves: null,
-        resolvedIps: [],
+        resolves: ip ? true : null,
+        resolvedIps: ip ? [ip] : [],
       });
     } else {
       if (!existing.source.includes(source)) {
@@ -58,6 +72,10 @@ export async function analyzePassiveSubdomains(params: {
       }
       if (lastSeen && (!existing.lastSeen || lastSeen > existing.lastSeen)) {
         existing.lastSeen = lastSeen;
+      }
+      if (ip && !existing.resolvedIps.includes(ip)) {
+        existing.resolvedIps.push(ip);
+        existing.resolves = true;
       }
     }
   };
@@ -70,6 +88,10 @@ export async function analyzePassiveSubdomains(params: {
 
   for (const item of otxSubdomains) {
     upsert(item.hostname, item.source, item.firstSeen, item.lastSeen);
+  }
+
+  for (const item of hostSearchSubdomains) {
+    upsert(item.hostname, item.source, undefined, undefined, item.ip);
   }
 
   const allFindings = Array.from(map.values()).sort((a, b) => a.hostname.localeCompare(b.hostname));

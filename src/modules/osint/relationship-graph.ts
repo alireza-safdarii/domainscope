@@ -208,6 +208,28 @@ export function buildRelationshipGraph(params: {
           providerSource: 'RIPEstat / GeoIP',
         });
       }
+
+      // Upstream BGP Transit ASNs from RIPEstat ASN Neighbours (cap 3 for graph readability)
+      for (const upstreamAsn of (ip.asnNeighbours?.left ?? []).slice(0, 3)) {
+        const upId = `asn:${upstreamAsn}`;
+        addNode({
+          id: upId,
+          label: `AS${upstreamAsn} (Upstream)`,
+          type: 'asn',
+          source: 'RIPEstat ASN Neighbours',
+          confidence: 'medium',
+          evidence: [`Observed as BGP upstream transit (left neighbour) for AS${ip.asn}`],
+        });
+        addEdge({
+          id: `e:${upId}->${asnId}`,
+          source: upId,
+          target: asnId,
+          relationship: 'UPSTREAM_TRANSIT',
+          evidence: `RIPEstat asn-neighbours reported AS${upstreamAsn} as upstream for AS${ip.asn}`,
+          confidence: 'medium',
+          providerSource: 'RIPEstat ASN Neighbours',
+        });
+      }
     }
   }
 

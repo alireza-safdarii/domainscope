@@ -32,6 +32,7 @@ describe('Domain Health Evaluation, Lookalikes, PQC Signing & Graph', () => {
       reputation: emptyRes('OTX'),
       email: {
         mxRecords: [],
+        isNullMx: false,
         spfRecord: null,
         spfQualifier: 'missing',
         spfLookupCount: 0,
@@ -132,6 +133,7 @@ describe('Domain Health Evaluation, Lookalikes, PQC Signing & Graph', () => {
       ips: emptyRes('RIPEstat'),
       observatory: emptyRes('MDN'),
       threats: emptyRes('OTX'),
+      breaches: emptyRes('HIBP'),
       technologies: [],
       externalRelationships: [],
       historical: emptyRes('History'),
@@ -152,6 +154,7 @@ describe('Domain Health Evaluation, Lookalikes, PQC Signing & Graph', () => {
       },
       trancoRank: null,
       cveEnrichments: {},
+      scanDiff: null,
       graph: { nodes: [], edges: [] },
       unavailableProviders: [],
       sourcesUsed: [],

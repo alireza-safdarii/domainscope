@@ -2,15 +2,21 @@ import {
   Activity,
   AlertCircle,
   ArrowLeft,
+  Bell,
+  BellRing,
+  CheckCircle2,
+  Compass,
   CopyCheck,
   Database,
   Download,
+  FileSpreadsheet,
   FileText,
   Globe,
   History,
   Info,
   KeyRound,
   Layers,
+  Loader2,
   Lock,
   Mail,
   Network,
@@ -21,14 +27,17 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
+  XCircle,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Footer } from '@/components/common/Footer';
 import { Header } from '@/components/common/Header';
 import { TargetSearchForm } from '@/components/common/TargetSearchForm';
 import { DomainHealthView } from '@/components/health/DomainHealthView';
 import {
+  BreachHistorySection,
   CertificatesSection,
   DnsSection,
   EmailSection,
@@ -37,7 +46,10 @@ import {
   HistoricalSection,
   IpAndAsnSection,
   PqcReadinessSection,
+  ReconToolsSection,
   RegistrationSection,
+  ScanDiffCard,
+  SectionLoadingSkeleton,
   SubdomainsSection,
   TechnologiesSection,
   ThreatIntelSection,
@@ -49,28 +61,15 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useDomainAnalysis } from '@/hooks/useDomainAnalysis';
-import { exportAnalysisAsJson, exportAnalysisAsMarkdown } from '@/utils/export-report';
+import type { ModuleLoadStatus, SectionId } from '@/types/intelligence';
+import {
+  exportAnalysisAsJson,
+  exportAnalysisAsMarkdown,
+  exportAnalysisAsStix,
+  exportIocsAsCsv,
+} from '@/utils/export-report';
 import { recordScanHistory } from '@/utils/storage';
 import { validateTarget } from '@/utils/validation';
-
-type SectionId =
-  | 'overview'
-  | 'health'
-  | 'registration'
-  | 'dns'
-  | 'subdomains'
-  | 'typosquats'
-  | 'ip'
-  | 'asn'
-  | 'certificates'
-  | 'email'
-  | 'technologies'
-  | 'relationships'
-  | 'threats'
-  | 'exposure'
-  | 'historical'
-  | 'pqc'
-  | 'graph';
 
 const NAV_SECTIONS: Array<{
   id: SectionId;
@@ -88,14 +87,35 @@ const NAV_SECTIONS: Array<{
   { id: 'asn', label: 'ASN Intelligence', icon: Network, group: 'osint' },
   { id: 'certificates', label: 'Certificates', icon: Lock, group: 'osint' },
   { id: 'email', label: 'Email Infrastructure', icon: Mail, group: 'osint' },
-  { id: 'technologies', label: 'Technologies', icon: Database, group: 'osint' },
+  { id: 'technologies', label: 'Technologies & CVEs', icon: Database, group: 'osint' },
   { id: 'relationships', label: 'External Relationships', icon: Share2, group: 'osint' },
   { id: 'threats', label: 'Threat Intelligence', icon: ShieldAlert, group: 'osint' },
+  { id: 'breaches', label: 'Breach & Hack Check', icon: ShieldOff, group: 'osint' },
   { id: 'exposure', label: 'Exposure Intelligence', icon: Shield, group: 'osint' },
   { id: 'historical', label: 'Historical Intelligence', icon: History, group: 'osint' },
   { id: 'pqc', label: 'PQC Readiness', icon: KeyRound, group: 'osint' },
+  { id: 'tools', label: 'OSINT Tools & Dorks', icon: Compass, group: 'osint' },
   { id: 'graph', label: 'Relationship Graph', icon: Network, group: 'osint' },
 ];
+
+function SidebarStatusIcon({ status }: { status: ModuleLoadStatus }) {
+  if (status === 'loading') {
+    return (
+      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-label="Loading" />
+    );
+  }
+  if (status === 'error') {
+    return (
+      <XCircle className="h-3.5 w-3.5 shrink-0 text-critical" aria-label="Unavailable or error" />
+    );
+  }
+  return (
+    <CheckCircle2
+      className={`h-3.5 w-3.5 shrink-0 ${status === 'warning' ? 'text-warning' : 'text-success'}`}
+      aria-label={status === 'warning' ? 'Partial results' : 'Loaded'}
+    />
+  );
+}
 
 export function AnalysisPage() {
   const { target: rawTargetParam = '' } = useParams<{ target: string }>();
@@ -124,17 +144,74 @@ export function AnalysisPage() {
     setActiveSection(requestedMode === 'osint' ? 'overview' : 'health');
   }, [requestedMode, rawTargetParam]);
 
-  const { data, isLoading, isFetching, isError, error, refetch } = useDomainAnalysis(validTarget);
+  const { data, sectionStatuses, isFetching, isError, error, refetch } =
+    useDomainAnalysis(validTarget);
+
+  const [notifyEnabled, setNotifyEnabled] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'granted',
+  );
+  const [completionBanner, setCompletionBanner] = useState<string | null>(null);
+  const wasFetchingRef = useRef(false);
 
   useEffect(() => {
-    if (validTarget && data) {
+    setCompletionBanner(null);
+    wasFetchingRef.current = false;
+  }, [rawTargetParam]);
+
+  useEffect(() => {
+    if (isFetching) {
+      wasFetchingRef.current = true;
+      return;
+    }
+    if (wasFetchingRef.current && data && sectionStatuses.overview !== 'loading') {
+      wasFetchingRef.current = false;
+      const summaryMsg = `Analysis finished for ${data.analysis.target.normalized}.`;
+      setCompletionBanner(summaryMsg);
+      if (
+        notifyEnabled &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      ) {
+        try {
+          new window.Notification('DomainScope Scan Complete', {
+            body: summaryMsg,
+            icon: './icon-192.png',
+          });
+        } catch {
+          // Ignore browser notification restrictions
+        }
+      }
+    }
+  }, [isFetching, data, sectionStatuses.overview, notifyEnabled]);
+
+  const handleToggleNotify = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setCompletionBanner(
+        'Desktop notifications are unavailable in this browser; using in-app alert banner.',
+      );
+      return;
+    }
+    if (window.Notification.permission === 'granted') {
+      setNotifyEnabled((prev) => !prev);
+      return;
+    }
+    const perm = await window.Notification.requestPermission().catch(() => 'denied');
+    setNotifyEnabled(perm === 'granted');
+  };
+
+  useEffect(() => {
+    if (validTarget && data && !isFetching) {
       recordScanHistory({
         target: validTarget.normalized,
         kind: validTarget.kind,
         analyzedAt: data.analysis.analyzedAt,
       });
     }
-  }, [validTarget, data]);
+  }, [validTarget, data, isFetching]);
 
   const handleModeSwitch = (mode: 'health' | 'osint') => {
     setExperienceMode(mode);
@@ -244,7 +321,7 @@ export function AnalysisPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => data && exportAnalysisAsJson(data.analysis, false)}
-                disabled={!data}
+                disabled={!data || isFetching}
               >
                 <Download className="h-3.5 w-3.5" />
                 Export JSON
@@ -255,7 +332,7 @@ export function AnalysisPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => data && exportAnalysisAsJson(data.analysis, true)}
-                disabled={!data}
+                disabled={!data || isFetching}
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 PQC Signed
@@ -265,11 +342,48 @@ export function AnalysisPage() {
                 type="button"
                 variant="outline"
                 size="sm"
+                onClick={() => data && exportAnalysisAsStix(data.analysis)}
+                disabled={!data || isFetching}
+              >
+                <Download className="h-3.5 w-3.5" />
+                STIX 2.1
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => data && exportIocsAsCsv(data.analysis)}
+                disabled={!data || isFetching}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                IOC CSV
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => data && exportAnalysisAsMarkdown(data.analysis)}
-                disabled={!data}
+                disabled={!data || isFetching}
               >
                 <FileText className="h-3.5 w-3.5" />
                 Export MD
+              </Button>
+
+              <Button
+                type="button"
+                variant={notifyEnabled ? 'secondary' : 'outline'}
+                size="sm"
+                onClick={() => void handleToggleNotify()}
+                title="Notify when scan completes"
+              >
+                {notifyEnabled ? (
+                  <BellRing className="h-3.5 w-3.5 text-success" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5" />
+                )}
+                {notifyEnabled ? 'Alerts On' : 'Notify'}
               </Button>
 
               <Button
@@ -337,23 +451,7 @@ export function AnalysisPage() {
 
       {/* Main Content */}
       <div className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
-        {isLoading ? (
-          <div className="space-y-4">
-            <Card>
-              <CardContent className="p-8 text-center space-y-3">
-                <RefreshCw className="mx-auto h-7 w-7 animate-spin text-accent" />
-                <p className="text-sm font-medium text-foreground">
-                  Collecting public intelligence for{' '}
-                  <span className="font-mono">{validTarget.normalized}</span>...
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Querying DoH, RDAP, Certificate Transparency, RIPEstat, MDN Observatory, OTX, and
-                  Shodan InternetDB directly from your browser.
-                </p>
-              </CardContent>
-            </Card>
-          </div>
-        ) : isError || !data ? (
+        {isError || !data ? (
           <Card className="border-critical/40">
             <CardHeader>
               <CardTitle className="text-critical">Analysis Failed</CardTitle>
@@ -369,7 +467,11 @@ export function AnalysisPage() {
           </Card>
         ) : experienceMode === 'health' ? (
           <div className="space-y-4">
-            <DomainHealthView indicators={data.analysis.healthIndicators} />
+            {sectionStatuses.health === 'loading' ? (
+              <SectionLoadingSkeleton title="Domain Health Assessment" />
+            ) : (
+              <DomainHealthView indicators={data.analysis.healthIndicators} />
+            )}
             <div className="flex justify-end">
               <Button
                 type="button"
@@ -384,7 +486,7 @@ export function AnalysisPage() {
         ) : (
           <div className="flex flex-col gap-6 lg:flex-row">
             {/* Mobile Section Selector */}
-            <div className="lg:hidden">
+            <div className="lg:hidden space-y-2">
               <label htmlFor="osint-section-select" className="sr-only">
                 Select analysis module
               </label>
@@ -394,31 +496,38 @@ export function AnalysisPage() {
                 onChange={(e) => setActiveSection(e.target.value as SectionId)}
                 className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground"
               >
-                {NAV_SECTIONS.map((sec) => (
-                  <option key={sec.id} value={sec.id}>
-                    {sec.label}
-                  </option>
-                ))}
+                {NAV_SECTIONS.map((sec) => {
+                  const st = sectionStatuses[sec.id];
+                  const mark =
+                    st === 'loading' ? '⏳' : st === 'error' ? '✖' : st === 'warning' ? '!' : '✓';
+                  return (
+                    <option key={sec.id} value={sec.id}>
+                      {mark} {sec.label}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
             {/* Desktop Sidebar Navigation */}
-            <aside className="hidden lg:block w-60 shrink-0" aria-label="Analysis Navigation">
+            <aside className="hidden lg:block w-64 shrink-0" aria-label="Analysis Navigation">
               <nav className="sticky top-20 space-y-1 rounded-xl border border-border bg-card p-2.5">
                 {NAV_SECTIONS.map((sec) => {
                   const Icon = sec.icon;
                   const active = activeSection === sec.id;
+                  const st = sectionStatuses[sec.id];
                   return (
                     <button
                       key={sec.id}
                       type="button"
                       onClick={() => setActiveSection(sec.id)}
-                      className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
+                      className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
                         active
                           ? 'bg-accent/15 text-accent border border-accent/30'
                           : 'text-muted-foreground hover:bg-surface hover:text-foreground'
                       }`}
                     >
+                      <SidebarStatusIcon status={st} />
                       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span className="truncate">{sec.label}</span>
                     </button>
@@ -429,56 +538,164 @@ export function AnalysisPage() {
 
             {/* Section Workspace */}
             <main className="min-w-0 flex-1 space-y-6">
-              {activeSection === 'overview' && (
-                <>
-                  <OverviewCards
-                    analysis={data.analysis}
-                    email={data.email}
-                    onNavigateSection={(sec) => setActiveSection(sec as SectionId)}
-                  />
+              {activeSection === 'overview' &&
+                (sectionStatuses.overview === 'loading' ? (
+                  <>
+                    <OverviewCards
+                      analysis={data.analysis}
+                      email={data.email}
+                      onNavigateSection={(sec) => setActiveSection(sec as SectionId)}
+                    />
+                    <SectionLoadingSkeleton title="Correlating Graph & Domain Health" />
+                  </>
+                ) : (
+                  <>
+                    <OverviewCards
+                      analysis={data.analysis}
+                      email={data.email}
+                      onNavigateSection={(sec) => setActiveSection(sec as SectionId)}
+                    />
+                    {data.analysis.scanDiff && <ScanDiffCard diff={data.analysis.scanDiff} />}
+                    <DomainHealthView indicators={data.analysis.healthIndicators} />
+                    <RelationshipGraphView
+                      targetName={validTarget.normalized}
+                      nodes={data.analysis.graph.nodes}
+                      edges={data.analysis.graph.edges}
+                    />
+                  </>
+                ))}
+              {activeSection === 'health' &&
+                (sectionStatuses.health === 'loading' ? (
+                  <SectionLoadingSkeleton title="Domain Health Assessment" />
+                ) : (
                   <DomainHealthView indicators={data.analysis.healthIndicators} />
+                ))}
+              {activeSection === 'registration' &&
+                (sectionStatuses.registration === 'loading' ? (
+                  <SectionLoadingSkeleton title="Domain Registration Intelligence (RDAP)" />
+                ) : (
+                  <RegistrationSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'dns' &&
+                (sectionStatuses.dns === 'loading' ? (
+                  <SectionLoadingSkeleton title="DNS Intelligence" />
+                ) : (
+                  <DnsSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'subdomains' &&
+                (sectionStatuses.subdomains === 'loading' ? (
+                  <SectionLoadingSkeleton title="Passive Subdomain Intelligence" />
+                ) : (
+                  <SubdomainsSection
+                    analysis={data.analysis}
+                    wildcardDetected={data.wildcardDetected}
+                  />
+                ))}
+              {activeSection === 'typosquats' &&
+                (sectionStatuses.typosquats === 'loading' ? (
+                  <SectionLoadingSkeleton title="Lookalike & Typosquatting Detection" />
+                ) : (
+                  <TyposquattingSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'ip' &&
+                (sectionStatuses.ip === 'loading' ? (
+                  <SectionLoadingSkeleton title="IP Intelligence & Provider Location" />
+                ) : (
+                  <IpAndAsnSection analysis={data.analysis} mode="ip" />
+                ))}
+              {activeSection === 'asn' &&
+                (sectionStatuses.asn === 'loading' ? (
+                  <SectionLoadingSkeleton title="ASN & BGP Network Intelligence" />
+                ) : (
+                  <IpAndAsnSection analysis={data.analysis} mode="asn" />
+                ))}
+              {activeSection === 'certificates' &&
+                (sectionStatuses.certificates === 'loading' ? (
+                  <SectionLoadingSkeleton title="Certificate Intelligence" />
+                ) : (
+                  <CertificatesSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'email' &&
+                (sectionStatuses.email === 'loading' ? (
+                  <SectionLoadingSkeleton title="Email Infrastructure & SPF Tree" />
+                ) : (
+                  <EmailSection email={data.email} />
+                ))}
+              {activeSection === 'technologies' &&
+                (sectionStatuses.technologies === 'loading' ? (
+                  <SectionLoadingSkeleton title="Technology Intelligence & CVEs" />
+                ) : (
+                  <TechnologiesSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'relationships' &&
+                (sectionStatuses.relationships === 'loading' ? (
+                  <SectionLoadingSkeleton title="External Technical Relationships" />
+                ) : (
+                  <ExternalRelationshipsSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'threats' &&
+                (sectionStatuses.threats === 'loading' ? (
+                  <SectionLoadingSkeleton title="Threat Intelligence" />
+                ) : (
+                  <ThreatIntelSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'breaches' &&
+                (sectionStatuses.breaches === 'loading' ? (
+                  <SectionLoadingSkeleton title="Historical Breach & Compromise Check" />
+                ) : (
+                  <BreachHistorySection analysis={data.analysis} />
+                ))}
+              {activeSection === 'exposure' &&
+                (sectionStatuses.exposure === 'loading' ? (
+                  <SectionLoadingSkeleton title="Passive Exposure & Origin Clues" />
+                ) : (
+                  <ExposureSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'historical' &&
+                (sectionStatuses.historical === 'loading' ? (
+                  <SectionLoadingSkeleton title="Historical Intelligence Timeline" />
+                ) : (
+                  <HistoricalSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'pqc' &&
+                (sectionStatuses.pqc === 'loading' ? (
+                  <SectionLoadingSkeleton title="Post-Quantum Cryptography Readiness" />
+                ) : (
+                  <PqcReadinessSection analysis={data.analysis} />
+                ))}
+              {activeSection === 'tools' && <ReconToolsSection analysis={data.analysis} />}
+              {activeSection === 'graph' &&
+                (sectionStatuses.graph === 'loading' ? (
+                  <SectionLoadingSkeleton title="Infrastructure Relationship Graph" />
+                ) : (
                   <RelationshipGraphView
                     targetName={validTarget.normalized}
                     nodes={data.analysis.graph.nodes}
                     edges={data.analysis.graph.edges}
                   />
-                </>
-              )}
-              {activeSection === 'health' && (
-                <DomainHealthView indicators={data.analysis.healthIndicators} />
-              )}
-              {activeSection === 'registration' && <RegistrationSection analysis={data.analysis} />}
-              {activeSection === 'dns' && <DnsSection analysis={data.analysis} />}
-              {activeSection === 'subdomains' && (
-                <SubdomainsSection
-                  analysis={data.analysis}
-                  wildcardDetected={data.wildcardDetected}
-                />
-              )}
-              {activeSection === 'typosquats' && <TyposquattingSection analysis={data.analysis} />}
-              {activeSection === 'ip' && <IpAndAsnSection analysis={data.analysis} mode="ip" />}
-              {activeSection === 'asn' && <IpAndAsnSection analysis={data.analysis} mode="asn" />}
-              {activeSection === 'certificates' && <CertificatesSection analysis={data.analysis} />}
-              {activeSection === 'email' && <EmailSection email={data.email} />}
-              {activeSection === 'technologies' && <TechnologiesSection analysis={data.analysis} />}
-              {activeSection === 'relationships' && (
-                <ExternalRelationshipsSection analysis={data.analysis} />
-              )}
-              {activeSection === 'threats' && <ThreatIntelSection analysis={data.analysis} />}
-              {activeSection === 'exposure' && <ExposureSection analysis={data.analysis} />}
-              {activeSection === 'historical' && <HistoricalSection analysis={data.analysis} />}
-              {activeSection === 'pqc' && <PqcReadinessSection analysis={data.analysis} />}
-              {activeSection === 'graph' && (
-                <RelationshipGraphView
-                  targetName={validTarget.normalized}
-                  nodes={data.analysis.graph.nodes}
-                  edges={data.analysis.graph.edges}
-                />
-              )}
+                ))}
             </main>
           </div>
         )}
       </div>
+
+      {completionBanner && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-3 rounded-xl border border-success/40 bg-card px-4 py-3 text-xs text-foreground shadow-lg"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          <span className="flex-1">{completionBanner}</span>
+          <button
+            type="button"
+            onClick={() => setCompletionBanner(null)}
+            className="text-muted-foreground hover:text-foreground"
+            aria-label="Dismiss notification"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <Footer />
     </div>

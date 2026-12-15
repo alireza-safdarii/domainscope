@@ -21,9 +21,13 @@ DomainScope uses the following open-source libraries and references. All origina
 
 ## Architectural & Rule References (Permissive Licenses Reviewed)
 
-- **lissy93/web-check** (`https://github.com/lissy93/web-check`, MIT License): Reviewed modular OSINT architecture concepts. DomainScope implements an independent browser-only TypeScript engine without Node.js server handlers.
+- **lissy93/web-check** (`https://github.com/lissy93/web-check`, MIT License): Reviewed modular OSINT architecture concepts and HTTP header fingerprinting rules (`src/providers/technology.ts`). DomainScope implements an independent browser-only TypeScript engine without Node.js server handlers.
+- **projectdiscovery/subfinder** (`https://github.com/projectdiscovery/subfinder`, MIT License) & **musana/CF-Hero** (`https://github.com/musana/CF-Hero`, MIT badge): Inspired passive subdomain + IP correlation and origin exposure detection (`src/providers/enrichment.ts`, `src/modules/osint/origin-exposure.ts`).
+- **globalcyberalliance/domain-security-scanner** (`https://github.com/globalcyberalliance/domain-security-scanner`, Apache-2.0 License) & **marmot7775/dns-audit** (`https://github.com/marmot7775/dns-audit`, MIT License): Inspired recursive SPF lookup tree, Null-MX, MTA-STS, TLS-RPT, BIMI, and DANE TLSA checks (`src/modules/osint/email-analysis.ts`).
+- **lockfale/OSINT-Framework** (`https://github.com/lockfale/OSINT-Framework`, MIT License): Inspired categorized reconnaissance pivot directory in `ReconToolsSection` (`src/components/osint/OsintModulesView.tsx`).
+- **OpenCTI-Platform/opencti** (`https://github.com/OpenCTI-Platform/opencti`, Apache-2.0): Referenced STIX 2.1 bundle schema conventions for client-side IOC export (`src/utils/export-report.ts`).
 - **0x727/FingerprintHub** (`https://github.com/0x727/FingerprintHub`, MIT License) & **projectdiscovery/wappalyzergo** (`https://github.com/projectdiscovery/wappalyzergo`, MIT License): Reviewed permissive-license fingerprint patterns; DomainScope uses clean-room passive DNS/TXT/MX/NS/CNAME and HTTP Observatory header rules.
 - **publicsuffix/list** (`https://github.com/publicsuffix/list`, MPL-2.0): Underlying Public Suffix List data consumed via `tldts`.
-- **paulmillr/noble-post-quantum** (`https://github.com/paulmillr/noble-post-quantum`, MIT License): Evaluated for post-quantum readiness (ML-KEM, ML-DSA, SLH-DSA); kept optional per MVP complexity constraints while using `@noble/hashes` SHA3-512 for deterministic report checksums.
+- **paulmillr/noble-post-quantum** (`https://github.com/paulmillr/noble-post-quantum`, MIT License): Audited FIPS 204 ML-DSA-65 report signing & verification paired with `@noble/hashes` SHA3-512.
 
 *Note: GPL-3.0 repositories discovered during research (such as `enthec/webappanalyzer`, `lissy93/wapalyzer`, and `dochne/wappalyzer`) were explicitly excluded to prevent copyleft license incompatibility.*

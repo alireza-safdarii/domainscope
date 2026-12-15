@@ -1,4 +1,5 @@
 import { runDomainScopeAnalysis, type FullAnalysisBundle } from '@/services/analyze-target';
+import { consumeRateBudget } from '@/utils/security';
 import { validateTarget, type ValidationOutcome } from '@/utils/validation';
 
 export interface DomainScopeBrowserApi {
@@ -55,13 +56,26 @@ export function initDomainScopeBrowserApi(): void {
         : undefined;
     const rawTarget =
       typeof (data as { target?: unknown }).target === 'string'
-        ? (data as { target: string }).target
+        ? (data as { target: string }).target.slice(0, 300)
         : '';
 
     const replyTarget = event.source as Window | null;
     if (!replyTarget || typeof replyTarget.postMessage !== 'function') return;
 
     const targetOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+    const budget = consumeRateBudget('sdk-postmessage', 10, 60_000);
+    if (!budget.allowed) {
+      replyTarget.postMessage(
+        {
+          type: 'DOMAINSCOPE_ANALYZE_RESULT',
+          requestId,
+          ok: false,
+          error: `Client rate limit exceeded. Retry in ${budget.retryAfterSeconds}s.`,
+        },
+        targetOrigin,
+      );
+      return;
+    }
 
     void api
       .analyze(rawTarget)

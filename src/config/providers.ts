@@ -206,14 +206,24 @@ export const DISCLOSED_PUBLIC_PROVIDERS: DisclosedProvider[] = [
   },
   {
     id: 'hackertarget-reverseip',
-    name: 'HackerTarget Reverse IP Lookup',
-    category: 'Co-Hosted Domains',
-    endpoint: 'https://api.hackertarget.com/reverseiplookup/',
+    name: 'HackerTarget Reverse IP & HostSearch',
+    category: 'Co-Hosted Domains & Subdomains',
+    endpoint: 'https://api.hackertarget.com/reverseiplookup/ & /hostsearch/',
     authRequired: false,
     corsVerified: true,
     rateLimitNote:
-      'Strict free daily quota (~20 requests/day per IP); falls back to Shodan InternetDB hostnames.',
-    purpose: 'Discovers other domains and virtual hosts sharing the same IP address.',
+      'Strict free daily quota (~20–50 requests/day per IP); falls back to Shodan InternetDB & CT logs.',
+    purpose: 'Discovers co-hosted domains on the same IP and passive host+IP subdomain pairs.',
+  },
+  {
+    id: 'hibp-breaches',
+    name: 'Have I Been Pwned Public Breaches & Range API',
+    category: 'Breach & Credential Exposure',
+    endpoint: 'https://haveibeenpwned.com/api/v3/breaches & https://api.pwnedpasswords.com/range/',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote: 'Public cached catalog (5 min) and k-Anonymity 5-char SHA-1 prefix lookup.',
+    purpose: 'Checks documented domain data breaches and k-Anonymity credential/token exposure.',
   },
 ];
 
@@ -231,11 +241,11 @@ export const UNAVAILABLE_PROVIDER_DISCLOSURES: ProviderUnavailableEntry[] = [
     message: 'Provider Unavailable – Private API credentials or server-side processing required.',
   },
   {
-    provider: 'urlscan.io Search / Wayback CDX / Subdomain Center / BGP.Tools',
-    category: 'Historical & Subdomain Datasets',
+    provider: 'urlscan.io Search / Wayback CDX / Check-Host.net API / Direct Website Crawling',
+    category: 'CORS & Browser Sandbox Boundaries',
     reason: 'Browser CORS Policy Restriction',
     message:
-      'Provider Unavailable – Direct browser requests are blocked by missing CORS headers without a server-side proxy.',
+      'Provider Unavailable for direct fetch – Direct browser requests lack CORS headers without a server-side proxy; interactive launcher links are provided instead.',
   },
   {
     provider: 'Spamhaus DNSBL (zen.spamhaus.org / dbl.spamhaus.org)',

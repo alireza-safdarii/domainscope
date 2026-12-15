@@ -11,6 +11,13 @@ test.describe('DomainScope E2E', () => {
     await expect(page.getByRole('button', { name: 'Domain Health' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Domain OSINT' })).toBeVisible();
 
+    // Selecting Domain OSINT / Domain Health on hero must switch mode without jumping scroll
+    const yBefore = await page.evaluate(() => window.scrollY);
+    await page.getByRole('button', { name: 'Domain OSINT' }).click();
+    const yAfter = await page.evaluate(() => window.scrollY);
+    expect(Math.abs(yAfter - yBefore)).toBeLessThanOrEqual(2);
+    await page.getByRole('button', { name: 'Domain Health' }).click();
+
     const input = page.getByPlaceholder('Enter a domain or IP address...');
     await input.fill('https://evil.test');
     await page.getByRole('button', { name: 'Analyze' }).click();
@@ -48,5 +55,16 @@ test.describe('DomainScope E2E', () => {
       () => document.documentElement.scrollWidth > window.innerWidth + 1,
     );
     expect(overflow).toBe(false);
+
+    // Check mobile analysis page overflow & PWA manifest reachability
+    await page.goto('/analyze/8.8.8.8?mode=osint');
+    await expect(page.getByRole('heading', { name: '8.8.8.8' })).toBeVisible();
+    const analyzeOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1,
+    );
+    expect(analyzeOverflow).toBe(false);
+
+    const manifestRes = await page.request.get('/manifest.webmanifest');
+    expect(manifestRes.ok()).toBe(true);
   });
 });

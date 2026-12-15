@@ -1,16 +1,102 @@
 import {
   AlertTriangle,
   ArrowUpRight,
+  Check,
+  Copy,
   ExternalLink,
+  FlaskConical,
+  Globe,
   Info,
   KeyRound,
+  Loader2,
+  MapPin,
+  Search,
   ShieldAlert,
+  Terminal,
 } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import type { EmailAnalysisResult } from '@/modules/osint/email-analysis';
-import type { DomainScopeAnalysis } from '@/types/intelligence';
+import type { EmailAnalysisResult, SpfTreeNode } from '@/modules/osint/email-analysis';
+import { checkHibpPwnedHashRange, queryCirclVendorProductCves } from '@/providers/enrichment';
+import {
+  FAKE_TEST_HTTP_HEADERS,
+  parseHttpHeadersForTechnologies,
+  type ParsedHeaderTechFinding,
+} from '@/providers/technology';
+import type { DomainScopeAnalysis, ScanDiffSummary } from '@/types/intelligence';
+import { sanitizeExternalUrl } from '@/utils/security';
+
+export function SectionLoadingSkeleton({ title }: { title: string }) {
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+          <CardTitle>{title}</CardTitle>
+        </div>
+        <CardDescription>Collecting live serverless telemetry in your browser...</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="h-4 w-3/4 animate-pulse rounded bg-surface" />
+        <div className="h-4 w-1/2 animate-pulse rounded bg-surface" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2">
+          <div className="h-20 animate-pulse rounded-lg border border-border bg-surface/60" />
+          <div className="h-20 animate-pulse rounded-lg border border-border bg-surface/60" />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function ScanDiffCard({ diff }: { diff: ScanDiffSummary }) {
+  const hasChanges =
+    diff.addedIps.length > 0 ||
+    diff.removedIps.length > 0 ||
+    diff.addedSubdomains.length > 0 ||
+    diff.removedSubdomains.length > 0 ||
+    diff.addedCerts > 0 ||
+    diff.mxChanged;
+
+  return (
+    <Card className={hasChanges ? 'border-accent/40' : undefined}>
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">Local Baseline Diff vs. Previous Scan</CardTitle>
+          <Badge variant={hasChanges ? 'warning' : 'clean'}>
+            {hasChanges ? 'Changes Detected' : 'No Infrastructure Drift'}
+          </Badge>
+        </div>
+        <CardDescription className="text-xs">
+          Compared locally against snapshot from{' '}
+          {diff.previousAnalyzedAt.slice(0, 19).replace('T', ' ')} UTC
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
+        <div className="rounded-md border border-border bg-surface p-2.5">
+          <p className="text-muted-foreground">IP Drift</p>
+          <p className="mt-1 font-mono text-foreground">
+            +{diff.addedIps.length} added / -{diff.removedIps.length} removed
+          </p>
+        </div>
+        <div className="rounded-md border border-border bg-surface p-2.5">
+          <p className="text-muted-foreground">Subdomain &amp; CT Drift</p>
+          <p className="mt-1 font-mono text-foreground">
+            +{diff.addedSubdomains.length} subs / +{diff.addedCerts} certs
+          </p>
+        </div>
+        <div className="rounded-md border border-border bg-surface p-2.5">
+          <p className="text-muted-foreground">Mail Routing (MX)</p>
+          <p className="mt-1 font-mono text-foreground">
+            {diff.mxChanged ? 'MX changed since last scan' : 'Unchanged'}
+          </p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 function UnavailableNotice({ source, error }: { source: string; error?: string }) {
   return (
@@ -498,10 +584,31 @@ export function IpAndAsnSection({
 
               {mode === 'ip' ? (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs text-muted-foreground">
-                  <p>
-                    <strong className="text-foreground">Location:</strong>{' '}
-                    {[ip.city, ip.region, ip.country].filter(Boolean).join(', ') || 'Unknown'}
-                  </p>
+                  <div className="sm:col-span-2 rounded-md border border-border bg-background/70 p-3 space-y-1">
+                    <p className="flex items-center gap-1.5 font-semibold text-foreground">
+                      <MapPin className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                      Hosting Provider Location &amp; Geolocation
+                    </p>
+                    <p>
+                      <strong className="text-foreground">Country / City / Region:</strong>{' '}
+                      {[ip.city, ip.region, ip.country, ip.countryCode ? `(${ip.countryCode})` : '']
+                        .filter(Boolean)
+                        .join(', ') || 'Unknown'}
+                      {ip.latitude !== undefined && ip.longitude !== undefined
+                        ? ` • Coords: ${ip.latitude.toFixed(3)}, ${ip.longitude.toFixed(3)}`
+                        : ''}
+                    </p>
+                    {ip.rirWhois && (
+                      <p>
+                        <strong className="text-foreground">RIR WHOIS Block:</strong>{' '}
+                        <span className="font-mono">
+                          {ip.rirWhois.netname ?? ip.rirWhois.inetnum ?? 'Unknown'}
+                        </span>
+                        {ip.rirWhois.country ? ` (${ip.rirWhois.country})` : ''}
+                        {ip.rirWhois.descr ? ` — ${ip.rirWhois.descr}` : ''}
+                      </p>
+                    )}
+                  </div>
                   <p>
                     <strong className="text-foreground">Organization / ISP:</strong>{' '}
                     {ip.organization ?? ip.isp ?? 'Unknown'}
@@ -511,7 +618,7 @@ export function IpAndAsnSection({
                     {ip.reverseDns.length > 0 ? ip.reverseDns.join(', ') : 'None'}
                   </p>
                   <p>
-                    <strong className="text-foreground">Passive Ports (InternetDB):</strong>{' '}
+                    <strong className="text-foreground">Passive Ports (Shodan InternetDB):</strong>{' '}
                     {ip.openPorts.length > 0 ? ip.openPorts.join(', ') : 'None indexed'}
                   </p>
                   <p>
@@ -520,6 +627,22 @@ export function IpAndAsnSection({
                       ? `${ip.torRelay.running ? 'Active' : 'Inactive'} (${ip.torRelay.flags.join(', ') || 'Relay'})`
                       : 'Not listed as Tor relay'}
                   </p>
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background/40 px-3 py-2">
+                    <span>
+                      <strong className="text-foreground">Shodan Tags / CPEs:</strong>{' '}
+                      {ip.tags.length > 0 || ip.cpes.length > 0
+                        ? [...ip.tags, ...ip.cpes.slice(0, 3)].join(', ')
+                        : 'None indexed'}
+                    </span>
+                    <a
+                      href={`https://www.shodan.io/host/${encodeURIComponent(ip.ip)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-accent hover:underline"
+                    >
+                      Open in Shodan <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
                   <div className="sm:col-span-2 rounded-md border border-border bg-background/60 p-3 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <strong className="text-foreground">
@@ -594,6 +717,30 @@ export function IpAndAsnSection({
                         .filter(Boolean)
                         .join(' • ') || ip.peeringDb.name}
                     </p>
+                  )}
+                  {ip.asnNeighbours && (
+                    <div className="sm:col-span-2 rounded-md border border-border bg-background/60 p-3 space-y-1.5">
+                      <strong className="text-foreground">
+                        BGP ASN Neighbours (RIPEstat Topology)
+                      </strong>
+                      <p>
+                        <span className="text-foreground">Upstream Transits:</span>{' '}
+                        {ip.asnNeighbours.left.length > 0
+                          ? ip.asnNeighbours.left.map((a) => `AS${a}`).join(', ')
+                          : 'None reported'}
+                      </p>
+                      <p>
+                        <span className="text-foreground">
+                          Peers / Downstream ({ip.asnNeighbours.right.length}+):
+                        </span>{' '}
+                        {ip.asnNeighbours.right.length > 0
+                          ? ip.asnNeighbours.right
+                              .slice(0, 8)
+                              .map((a) => `AS${a}`)
+                              .join(', ')
+                          : 'None reported'}
+                      </p>
+                    </div>
                   )}
                 </div>
               )}
@@ -704,6 +851,17 @@ export function EmailSection({ email }: { email: EmailAnalysisResult | null }) {
                     SPF Includes: {email.spfIncludedDomains.join(', ')}
                   </p>
                 )}
+                {email.spfTree && email.spfTree.children.length > 0 && (
+                  <div className="rounded border border-border bg-background/60 p-2 space-y-1">
+                    <p className="text-[11px] font-semibold text-foreground">
+                      Recursive SPF Lookup Tree
+                    </p>
+                    <SpfTreeBranch node={email.spfTree} depth={0} />
+                  </div>
+                )}
+                {email.isNullMx && (
+                  <Badge variant="warning">Null-MX (RFC 7505 — Does Not Accept Email)</Badge>
+                )}
                 <p className="break-all">
                   <span className="text-muted-foreground">DMARC (p={email.dmarcPolicy}):</span>{' '}
                   <span className="font-mono">{email.dmarcRecord ?? 'Missing'}</span>
@@ -769,42 +927,209 @@ export function EmailSection({ email }: { email: EmailAnalysisResult | null }) {
   );
 }
 
-export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysis }) {
+function SpfTreeBranch({ node, depth }: { node: SpfTreeNode; depth: number }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Technology Intelligence (Passive Observations)</CardTitle>
-        <CardDescription>
-          Derived from DNS records, ASN/cloud ownership, CT logs, Shodan InternetDB CPEs, and MDN
-          HTTP Observatory. Technology detection is not proof of a vulnerability.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {analysis.technologies.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No technology signatures observed passively.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {analysis.technologies.map((tech) => (
-              <div
-                key={`${tech.category}-${tech.name}`}
-                className="rounded-lg border border-border bg-surface p-3.5 text-xs space-y-1"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-foreground text-sm">{tech.name}</span>
-                  <Badge variant="accent">{tech.category}</Badge>
+    <div
+      style={{ paddingLeft: `${Math.min(depth, 4) * 12}px` }}
+      className="space-y-0.5 text-[11px]"
+    >
+      <p className="font-mono text-foreground break-all">
+        {depth > 0 ? '↳ ' : ''}
+        {node.domain} <span className="text-muted-foreground">({node.lookupsAdded} lookups)</span>
+      </p>
+      {node.children.map((child) => (
+        <SpfTreeBranch key={`${depth}-${child.domain}`} node={child} depth={depth + 1} />
+      ))}
+    </div>
+  );
+}
+
+export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysis }) {
+  const [rawHeaders, setRawHeaders] = useState('');
+  const [headerMatches, setHeaderMatches] = useState<
+    Array<
+      ParsedHeaderTechFinding & {
+        cves?: Array<{ cve: string; cvss?: number; summary?: string }>;
+      }
+    >
+  >([]);
+  const [missingHeaders, setMissingHeaders] = useState<string[]>([]);
+  const [scanningHeaders, setScanningHeaders] = useState(false);
+
+  const runHeaderCveScan = async (inputText: string) => {
+    setScanningHeaders(true);
+    const { findings, missingSecurityHeaders } = parseHttpHeadersForTechnologies(inputText);
+    const enriched = await Promise.all(
+      findings.map(async (f) => {
+        const cves = await queryCirclVendorProductCves(f.vendor, f.product).catch(() => []);
+        return { ...f, cves };
+      }),
+    );
+    setHeaderMatches(enriched);
+    setMissingHeaders(missingSecurityHeaders);
+    setScanningHeaders(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Technology Intelligence &amp; Correlated CVEs</CardTitle>
+          <CardDescription>
+            Derived passively from DNS records, ASN/cloud ownership, CT logs, Shodan InternetDB
+            CPEs, CIRCL CVE Search, and MDN HTTP Observatory. Technology detection alone is not
+            proof of an active exploit.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {analysis.technologies.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No technology signatures observed passively.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {analysis.technologies.map((tech) => (
+                <div
+                  key={`${tech.category}-${tech.name}-${tech.version ?? ''}`}
+                  className="rounded-lg border border-border bg-surface p-3.5 text-xs space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground text-sm">
+                      {tech.name}
+                      {tech.version ? ` v${tech.version}` : ''}
+                    </span>
+                    <Badge variant="accent">{tech.category}</Badge>
+                  </div>
+                  <p className="text-muted-foreground break-all">{tech.evidence}</p>
+                  {tech.associatedCves && tech.associatedCves.length > 0 && (
+                    <div className="rounded border border-warning/30 bg-warning/5 p-2 space-y-1">
+                      <p className="font-semibold text-warning">
+                        Correlated Public CVEs ({tech.associatedCves.length})
+                      </p>
+                      {tech.associatedCves.map((c) => (
+                        <div key={c.cve} className="space-y-0.5">
+                          <a
+                            href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c.cve)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono text-accent hover:underline"
+                          >
+                            {c.cve}
+                          </a>
+                          {c.cvss !== undefined && ` (CVSS ${c.cvss})`}
+                          {c.epssScore !== undefined &&
+                            ` • EPSS ${(c.epssScore * 100).toFixed(1)}%`}
+                          {c.summary && (
+                            <p className="text-[11px] text-muted-foreground">{c.summary}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-muted-foreground">
+                    Confidence: {tech.confidence} • Source: {tech.source}
+                  </p>
                 </div>
-                <p className="text-muted-foreground">{tech.evidence}</p>
-                <p className="text-[11px] text-muted-foreground">
-                  Confidence: {tech.confidence} • Source: {tech.source}
-                </p>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Interactive Simulated / Pasted Header & CVE Lab */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FlaskConical className="h-4 w-4 text-accent" aria-hidden="true" />
+              <CardTitle className="text-base">
+                HTTP Header Fingerprint &amp; CVE Lookup Lab
+              </CardTitle>
+            </div>
+            <Badge variant="warning">Local Test Fixture / User-Provided Headers</Badge>
           </div>
-        )}
-      </CardContent>
-    </Card>
+          <CardDescription className="text-xs">
+            Direct cross-origin HTTP header reading is restricted by browser CORS. Paste captured
+            response headers from DevTools or load the built-in fake test headers to test technology
+            fingerprinting and live CIRCL CVE matching locally.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <textarea
+            value={rawHeaders}
+            onChange={(e) => setRawHeaders(e.target.value)}
+            rows={5}
+            placeholder="Paste HTTP response headers here (e.g. Server: nginx/1.18.0)..."
+            aria-label="HTTP response headers input for technology fingerprinting"
+            className="w-full rounded-lg border border-border bg-background p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setRawHeaders(FAKE_TEST_HTTP_HEADERS);
+                void runHeaderCveScan(FAKE_TEST_HTTP_HEADERS);
+              }}
+            >
+              Load Fake Test Headers &amp; Scan
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!rawHeaders.trim() || scanningHeaders}
+              onClick={() => void runHeaderCveScan(rawHeaders)}
+            >
+              {scanningHeaders ? 'Querying CIRCL CVE...' : 'Detect Tech & Match CVEs'}
+            </Button>
+          </div>
+
+          {headerMatches.length > 0 && (
+            <div className="space-y-2 pt-2">
+              {missingHeaders.length > 0 && (
+                <p className="text-warning">
+                  Missing recommended security headers in input: {missingHeaders.join(', ')}
+                </p>
+              )}
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {headerMatches.map((m) => (
+                  <div
+                    key={`${m.name}-${m.version ?? ''}`}
+                    className="rounded-lg border border-border bg-surface p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">
+                        {m.name}
+                        {m.version ? ` ${m.version}` : ''}
+                      </span>
+                      <Badge>{m.category}</Badge>
+                    </div>
+                    <p className="font-mono text-[11px] text-muted-foreground">
+                      {m.headerEvidence}
+                    </p>
+                    {m.cves && m.cves.length > 0 && (
+                      <div className="space-y-1 border-t border-border pt-1.5">
+                        <p className="font-semibold text-warning">
+                          Latest Product CVEs (CIRCL CVE Search):
+                        </p>
+                        {m.cves.map((c) => (
+                          <p key={c.cve} className="text-[11px] text-muted-foreground">
+                            <span className="font-mono text-accent">{c.cve}</span>
+                            {c.cvss !== undefined ? ` (CVSS ${c.cvss})` : ''} —{' '}
+                            {c.summary ?? 'Refer to NVD advisory.'}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 
@@ -1152,5 +1477,393 @@ export function PqcReadinessSection({ analysis }: { analysis: DomainScopeAnalysi
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+export function BreachHistorySection({ analysis }: { analysis: DomainScopeAnalysis }) {
+  const breaches = analysis.breaches.value ?? [];
+  const compromisedIps = (analysis.ips.value ?? []).filter((ip) =>
+    ip.tags.some((t) => /compromised|malware|botnet|scanner/i.test(t)),
+  );
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <ShieldAlert className="h-5 w-5 text-warning" aria-hidden="true" />
+          <CardTitle>Historical Breach &amp; Compromise Check</CardTitle>
+        </div>
+        <CardDescription>
+          Queries Have I Been Pwned public breach incidents, AlienVault OTX indicators, and Shodan
+          InternetDB infrastructure tags. Key-gated breach feeds are disclosed honestly below.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 text-xs">
+        {analysis.target.kind !== 'domain' ? (
+          <p className="text-sm text-muted-foreground">
+            Public domain breach catalog matching applies to domain targets.
+          </p>
+        ) : analysis.breaches.status === 'error' ? (
+          <UnavailableNotice source={analysis.breaches.source} error={analysis.breaches.error} />
+        ) : breaches.length === 0 ? (
+          <div className="rounded-lg border border-success/30 bg-success/5 p-4 text-sm text-foreground">
+            No public data breach recorded for <strong>{analysis.target.apexDomain}</strong> in the
+            Have I Been Pwned public breaches catalog.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {breaches.map((b) => (
+              <div
+                key={b.name}
+                className="rounded-lg border border-critical/40 bg-critical/5 p-4 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-foreground">{b.title}</span>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="problem">Breach Date: {b.breachDate}</Badge>
+                    {b.pwnCount !== undefined && (
+                      <Badge>{b.pwnCount.toLocaleString()} accounts</Badge>
+                    )}
+                  </div>
+                </div>
+                {b.description && <p className="text-muted-foreground">{b.description}</p>}
+                {b.dataClasses.length > 0 && (
+                  <p className="text-foreground">
+                    <strong>Exposed Data Classes:</strong> {b.dataClasses.join(', ')}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {compromisedIps.length > 0 && (
+          <div className="rounded-lg border border-warning/40 bg-warning/5 p-3 space-y-1">
+            <p className="font-semibold text-warning">
+              Shodan InternetDB Compromise Tags Observed ({compromisedIps.length})
+            </p>
+            {compromisedIps.map((ip) => (
+              <p key={ip.ip} className="font-mono text-foreground">
+                {ip.ip} — Tags: {ip.tags.join(', ')}
+              </p>
+            ))}
+          </div>
+        )}
+
+        <div className="rounded-lg border border-border bg-surface p-3 text-muted-foreground space-y-1">
+          <p className="font-semibold text-foreground">Serverless Breach Check Limitations</p>
+          <p>
+            • Per-account credential dumps (HIBP Domain Search API, DeHashed, IntelX) require paid
+            private API keys and are excluded in browser-only mode.
+          </p>
+          <p>
+            • Web defacement archives (Zone-H) do not expose a CORS-enabled public API for browser
+            clients.
+          </p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/*
+ * Passive Google Dorks & OSINT Framework Pivot Launcher
+ * Inspired by:
+ * - https://github.com/lockfale/OSINT-Framework (MIT)
+ * - https://github.com/opsdisk/pagodo (GPL-3.0, concept-only dork templates rewritten from scratch)
+ * Never performs automated search-engine scraping or CAPTCHA bypassing; generates manual analyst links.
+ */
+export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis }) {
+  const target = analysis.target.normalized;
+  const isDomain = analysis.target.kind === 'domain';
+  const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
+  const [secretInput, setSecretInput] = useState('');
+  const [hibpRes, setHibpRes] = useState<{
+    checked: boolean;
+    count: number;
+    prefix: string;
+    error?: string;
+  } | null>(null);
+
+  const dorks = isDomain
+    ? [
+        {
+          category: 'Exposed Documents',
+          query: `site:${target} filetype:pdf OR filetype:xlsx OR filetype:docx OR filetype:csv`,
+        },
+        {
+          category: 'Sensitive Config & Backups',
+          query: `site:${target} ext:env OR ext:yml OR ext:sql OR ext:bak OR ext:log`,
+        },
+        {
+          category: 'Admin & Login Portals',
+          query: `site:${target} inurl:admin OR inurl:login OR inurl:portal OR inurl:dashboard`,
+        },
+        {
+          category: 'Directory Listings',
+          query: `site:${target} intitle:"index of" OR "Parent Directory"`,
+        },
+        {
+          category: 'Code & Secret Leaks (GitHub)',
+          query: `"${target}" (password OR secret OR api_key OR token) site:github.com`,
+        },
+      ]
+    : [
+        {
+          category: 'Reverse References',
+          query: `"${target}" -site:shodan.io`,
+        },
+      ];
+
+  const checkHostLinks = [
+    {
+      label: 'Check-Host HTTP (Global Nodes)',
+      url: `https://check-host.net/check-http?host=${encodeURIComponent(target)}`,
+    },
+    {
+      label: 'Check-Host Ping (Global ICMP)',
+      url: `https://check-host.net/check-ping?host=${encodeURIComponent(target)}`,
+    },
+    {
+      label: 'Check-Host TCP Port Probe',
+      url: `https://check-host.net/check-tcp?host=${encodeURIComponent(target)}`,
+    },
+    {
+      label: 'Check-Host DNS Propagation',
+      url: `https://check-host.net/check-dns?host=${encodeURIComponent(target)}`,
+    },
+  ];
+
+  const osintTree = [
+    {
+      branch: 'Domain & Infrastructure (OSINT Framework)',
+      links: [
+        {
+          label: 'crt.sh Certificate Logs',
+          url: `https://crt.sh/?q=${encodeURIComponent(target)}`,
+        },
+        {
+          label: 'ViewDNS Reverse / Info',
+          url: `https://viewdns.info/reverseip/?host=${encodeURIComponent(target)}&t=1`,
+        },
+        {
+          label: 'Robtex / DNS Dump',
+          url: `https://www.robtex.com/dns-lookup/${encodeURIComponent(target)}`,
+        },
+        {
+          label: 'BGP.he.net Routing',
+          url: `https://bgp.he.net/dns/${encodeURIComponent(target)}`,
+        },
+      ],
+    },
+    {
+      branch: 'Archives, Threat Intel & Exposure',
+      links: [
+        {
+          label: 'Internet Archive Wayback',
+          url: `https://web.archive.org/web/*/${encodeURIComponent(target)}`,
+        },
+        {
+          label: 'URLScan.io Public Search',
+          url: `https://urlscan.io/search/#${encodeURIComponent(target)}`,
+        },
+        {
+          label: 'Shodan Search',
+          url: `https://www.shodan.io/search?query=${encodeURIComponent(target)}`,
+        },
+        {
+          label: 'AlienVault OTX Pulse',
+          url: `https://otx.alienvault.com/indicator/${isDomain ? 'domain' : 'ip'}/${encodeURIComponent(target)}`,
+        },
+      ],
+    },
+  ];
+
+  const handleCopy = (q: string) => {
+    if (typeof navigator !== 'undefined' && 'clipboard' in navigator) {
+      void navigator.clipboard.writeText(q);
+    }
+    setCopiedQuery(q);
+    setTimeout(() => setCopiedQuery(null), 1500);
+  };
+
+  const handleHibpCheck = async () => {
+    if (!secretInput) return;
+    const out = await checkHibpPwnedHashRange(secretInput);
+    setHibpRes({ checked: true, count: out.count, prefix: out.prefix, error: out.error });
+  };
+
+  return (
+    <div className="space-y-6 text-xs">
+      {/* Check-Host.net Launcher */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-accent" aria-hidden="true" />
+            <CardTitle className="text-base">
+              Global Distributed Checks (Check-Host.net Launchers)
+            </CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            Launches multi-node HTTP, Ping, TCP, and DNS propagation checks on Check-Host.net. Note:
+            check-host.net API omits browser CORS headers, so interactive results open directly in
+            your browser tab without proxy relaying.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-2">
+          {checkHostLinks.map((item) => {
+            const safeHref = sanitizeExternalUrl(item.url);
+            if (!safeHref) return null;
+            return (
+              <Button key={item.label} asChild size="sm" variant="outline">
+                <a href={safeHref} target="_blank" rel="noopener noreferrer">
+                  {item.label}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </Button>
+            );
+          })}
+        </CardContent>
+      </Card>
+
+      {/* Google Dorks Builder */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Search className="h-4 w-4 text-accent" aria-hidden="true" />
+            <CardTitle className="text-base">Google Dork Intelligence Templates</CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            Curated passive search-engine queries scoped to {target}. DomainScope never automates
+            search scraping or CAPTCHA bypasses; open queries manually as an analyst.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2.5">
+          {dorks.map((d) => {
+            const searchUrl = sanitizeExternalUrl(
+              `https://www.google.com/search?q=${encodeURIComponent(d.query)}`,
+            );
+            return (
+              <div
+                key={d.category}
+                className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="space-y-1 min-w-0">
+                  <p className="font-semibold text-foreground">{d.category}</p>
+                  <p className="font-mono text-muted-foreground break-all">{d.query}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => handleCopy(d.query)}
+                  >
+                    {copiedQuery === d.query ? (
+                      <Check className="h-3.5 w-3.5 text-success" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    Copy
+                  </Button>
+                  {searchUrl && (
+                    <Button asChild size="sm" variant="outline">
+                      <a href={searchUrl} target="_blank" rel="noopener noreferrer">
+                        Open Google <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </CardContent>
+      </Card>
+
+      {/* OSINT Framework Recon Tree */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Terminal className="h-4 w-4 text-accent" aria-hidden="true" />
+            <CardTitle className="text-base">
+              OSINT Framework Pivots (Categorized Recon Tree)
+            </CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            Structured open-source intelligence directory modeled on OSINT Framework workflows.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {osintTree.map((group) => (
+            <div
+              key={group.branch}
+              className="rounded-lg border border-border bg-surface p-3.5 space-y-2"
+            >
+              <p className="font-semibold text-foreground">{group.branch}</p>
+              <div className="flex flex-col gap-1.5">
+                {group.links.map((l) => {
+                  const safeHref = sanitizeExternalUrl(l.url);
+                  if (!safeHref) return null;
+                  return (
+                    <a
+                      key={l.label}
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-between rounded border border-border bg-background px-2.5 py-1.5 text-accent hover:border-accent/50"
+                    >
+                      <span>{l.label}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      {/* HIBP k-Anonymity Password / Credential Exposure Check */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">HIBP k-Anonymity Credential Exposure Check</CardTitle>
+          <CardDescription className="text-xs">
+            Checks if a password or token appears in Have I Been Pwned public dumps. Only the first
+            5 characters of the SHA-1 hash leave your browser.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              value={secretInput}
+              onChange={(e) => setSecretInput(e.target.value)}
+              placeholder="Enter password/secret to check locally via k-Anonymity..."
+              aria-label="Password or token to verify via HIBP k-Anonymity"
+              className="flex-1 rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            />
+            <Button type="button" size="sm" onClick={() => void handleHibpCheck()}>
+              Check Hash Range
+            </Button>
+          </div>
+          {hibpRes && (
+            <div className="rounded-md border border-border bg-surface p-3">
+              {hibpRes.error ? (
+                <p className="text-warning">{hibpRes.error}</p>
+              ) : hibpRes.count > 0 ? (
+                <p className="text-critical">
+                  Exposed: matched prefix {hibpRes.prefix} — seen{' '}
+                  <strong>{hibpRes.count.toLocaleString()}</strong> times in breached corpora.
+                </p>
+              ) : (
+                <p className="text-success">
+                  Clean: prefix {hibpRes.prefix} returned 0 exact matches in HIBP Pwned Passwords.
+                </p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
   );
 }

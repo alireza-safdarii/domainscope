@@ -3,6 +3,7 @@ import { useState, type SyntheticEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { consumeRateBudget } from '@/utils/security';
 import { validateTarget } from '@/utils/validation';
 
 interface TargetSearchFormProps {
@@ -24,6 +25,11 @@ export function TargetSearchForm({
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const budget = consumeRateBudget('ui-search', 20, 60_000);
+    if (!budget.allowed) {
+      setError(`Too many rapid lookups. Please wait ${budget.retryAfterSeconds}s.`);
+      return;
+    }
     const validation = validateTarget(value);
     if (!validation.ok || !validation.target) {
       setError(validation.error ?? 'Invalid domain or IP address.');

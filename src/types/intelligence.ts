@@ -134,6 +134,19 @@ export interface IpIntelligenceData {
   announcedPrefixCount?: number;
   announcedPrefixesSample?: string[];
   routingConsistencyOk?: boolean | null;
+  asnNeighbours?: {
+    left: number[];
+    right: number[];
+    uncertain: number;
+    peers: Array<{ asn: number; type: 'left' | 'right' | 'uncertain'; power: number }>;
+  };
+  rirWhois?: {
+    netname?: string;
+    descr?: string;
+    country?: string;
+    inetnum?: string;
+    mntBy?: string[];
+  };
   sources: string[];
 }
 
@@ -166,6 +179,8 @@ export interface ThreatFinding {
 
 export interface TechnologyFinding {
   name: string;
+  version?: string;
+  cpe?: string;
   category:
     | 'Web Server'
     | 'CDN'
@@ -180,7 +195,54 @@ export interface TechnologyFinding {
   confidence: ConfidenceLevel;
   evidence: string;
   source: string;
+  associatedCves?: Array<{ cve: string; cvss?: number; summary?: string; epssScore?: number }>;
 }
+
+export interface BreachFinding {
+  name: string;
+  title: string;
+  domain: string;
+  breachDate: string;
+  pwnCount?: number;
+  dataClasses: string[];
+  description?: string;
+  isVerified: boolean;
+  source: string;
+  referenceUrl?: string;
+}
+
+export interface ScanDiffSummary {
+  previousAnalyzedAt: string;
+  addedIps: string[];
+  removedIps: string[];
+  addedSubdomains: string[];
+  removedSubdomains: string[];
+  addedCerts: number;
+  mxChanged: boolean;
+}
+
+export type ModuleLoadStatus = 'loading' | 'success' | 'warning' | 'error';
+
+export type SectionId =
+  | 'overview'
+  | 'health'
+  | 'registration'
+  | 'dns'
+  | 'subdomains'
+  | 'typosquats'
+  | 'ip'
+  | 'asn'
+  | 'certificates'
+  | 'email'
+  | 'technologies'
+  | 'relationships'
+  | 'threats'
+  | 'breaches'
+  | 'exposure'
+  | 'historical'
+  | 'pqc'
+  | 'tools'
+  | 'graph';
 
 export interface ExternalRelationship {
   entity: string;
@@ -280,6 +342,7 @@ export interface DomainScopeAnalysis {
   ips: ProviderResult<IpIntelligenceData[]>;
   observatory: ProviderResult<ObservatoryData>;
   threats: ProviderResult<ThreatFinding[]>;
+  breaches: ProviderResult<BreachFinding[]>;
   technologies: TechnologyFinding[];
   externalRelationships: ExternalRelationship[];
   historical: ProviderResult<HistoricalEvent[]>;
@@ -301,6 +364,7 @@ export interface DomainScopeAnalysis {
   pqcReadiness: PqcReadinessAssessment;
   trancoRank: TrancoRankInfo | null;
   cveEnrichments: Record<string, CveEnrichmentInfo>;
+  scanDiff: ScanDiffSummary | null;
   graph: {
     nodes: GraphNodeData[];
     edges: GraphEdgeData[];

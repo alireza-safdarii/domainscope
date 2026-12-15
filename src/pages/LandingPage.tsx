@@ -54,11 +54,6 @@ export function LandingPage() {
     setHistory([]);
   };
 
-  const scrollToSection = (id: string, mode: 'health' | 'osint') => {
-    setSelectedMode(mode);
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
-  };
-
   return (
     <div id="top" className="min-h-screen flex flex-col bg-background text-foreground">
       <Header />
@@ -81,20 +76,22 @@ export function LandingPage() {
               intelligence through one unified platform.
             </p>
 
-            {/* Two Primary Experience Buttons on Homepage */}
+            {/* Two Primary Experience Buttons on Homepage (switches mode cleanly without jumping page) */}
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
               <Button
                 type="button"
+                className="min-w-[148px]"
                 variant={selectedMode === 'health' ? 'default' : 'outline'}
-                onClick={() => scrollToSection('domain-health', 'health')}
+                onClick={() => setSelectedMode('health')}
               >
                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                 Domain Health
               </Button>
               <Button
                 type="button"
+                className="min-w-[148px]"
                 variant={selectedMode === 'osint' ? 'default' : 'outline'}
-                onClick={() => scrollToSection('domain-osint', 'osint')}
+                onClick={() => setSelectedMode('osint')}
               >
                 <Network className="h-4 w-4" aria-hidden="true" />
                 Domain OSINT
@@ -106,8 +103,8 @@ export function LandingPage() {
                 mode={selectedMode}
                 onAnalyzed={() => setHistory(getScanHistory())}
               />
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
-                <span>
+              <div className="mt-3 flex min-h-[28px] flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+                <span className="min-w-[215px]">
                   Try a public target (
                   {selectedMode === 'health' ? 'Domain Health' : 'Domain OSINT'}):
                 </span>

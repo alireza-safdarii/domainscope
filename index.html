@@ -4,23 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self';"
+    />
+    <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta
       name="description"
       content="DomainScope — Serverless Domain Health & OSINT Intelligence Platform. Explore domain health, infrastructure, reputation, and publicly available security intelligence."
     />
     <meta name="theme-color" content="#0B0F19" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
     <title>DomainScope — Serverless Domain Health &amp; OSINT Intelligence</title>
-    <script>
-      (function () {
-        var redirect = sessionStorage.getItem('domainscope_spa_redirect');
-        if (redirect) {
-          sessionStorage.removeItem('domainscope_spa_redirect');
-          if (redirect.startsWith('/') && !redirect.startsWith('//')) {
-            window.history.replaceState(null, '', redirect);
-          }
-        }
-      })();
-    </script>
+    <script src="./spa-redirect.js"></script>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-accent/30 selection:text-foreground">
     <div id="root"></div>

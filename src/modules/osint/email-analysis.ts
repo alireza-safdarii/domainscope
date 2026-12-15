@@ -6,14 +6,30 @@ import {
   resolveHostBasic,
 } from '@/providers/google-dns';
 
+/*
+ * Email DNS security audit patterns (SPF recursion tree, Null-MX RFC 7505, MTA-STS, TLS-RPT, BIMI, DANE)
+ * inspired by:
+ * - https://github.com/globalcyberalliance/domain-security-scanner (Apache-2.0)
+ * - https://github.com/marmot7775/dns-audit (MIT)
+ * Implemented cleanly for serverless browser DoH / REST DNS.
+ */
+export interface SpfTreeNode {
+  domain: string;
+  record: string;
+  lookupsAdded: number;
+  children: SpfTreeNode[];
+}
+
 export interface EmailAnalysisResult {
   mxRecords: Array<{ priority: number; exchange: string; ips: string[]; ptrs: string[] }>;
+  isNullMx: boolean;
   spfRecord: string | null;
   spfQualifier:
     'hardfail (-all)' | 'softfail (~all)' | 'neutral (?all)' | 'pass (+all)' | 'missing' | 'custom';
   spfLookupCount: number;
   spfExceedsLimit: boolean;
   spfIncludedDomains: string[];
+  spfTree?: SpfTreeNode;
   dmarcRecord: string | null;
   dmarcPolicy: 'reject' | 'quarantine' | 'none' | 'missing';
   dkimSelectorsFound: Array<{ selector: string; record: string }>;
@@ -73,15 +89,22 @@ function inferEmailProvider(mxHosts: string[], spf: string | null): string | nul
 export async function countSpfDnsLookups(
   initialSpf: string | null,
   signal?: AbortSignal,
-): Promise<{ lookupCount: number; includedDomains: string[] }> {
+  rootDomain = 'domain',
+): Promise<{ lookupCount: number; includedDomains: string[]; tree?: SpfTreeNode }> {
   if (!initialSpf) return { lookupCount: 0, includedDomains: [] };
 
   let lookupCount = 0;
   const visited = new Set<string>();
   const includedDomains: string[] = [];
 
-  async function walk(record: string, depth: number): Promise<void> {
-    if (depth > 5 || lookupCount > 15 || signal?.aborted) return;
+  async function walk(domainName: string, record: string, depth: number): Promise<SpfTreeNode> {
+    const node: SpfTreeNode = {
+      domain: domainName,
+      record,
+      lookupsAdded: 0,
+      children: [],
+    };
+    if (depth > 5 || lookupCount > 15 || signal?.aborted) return node;
     const tokens = record.trim().split(/\s+/);
     const nextIncludes: string[] = [];
 
@@ -89,6 +112,7 @@ export async function countSpfDnsLookups(
       const lower = tok.toLowerCase();
       if (lower.startsWith('include:')) {
         lookupCount += 1;
+        node.lookupsAdded += 1;
         const target = tok.slice(8).trim().toLowerCase();
         if (target && !visited.has(target)) {
           visited.add(target);
@@ -97,6 +121,7 @@ export async function countSpfDnsLookups(
         }
       } else if (lower.startsWith('redirect=')) {
         lookupCount += 1;
+        node.lookupsAdded += 1;
         const target = tok.slice(9).trim().toLowerCase();
         if (target && !visited.has(target)) {
           visited.add(target);
@@ -105,22 +130,31 @@ export async function countSpfDnsLookups(
         }
       } else if (/^(?:\+|-|~|\?)?(?:a|mx|ptr|exists)(?::|\/|$)/.test(lower)) {
         lookupCount += 1;
+        node.lookupsAdded += 1;
       }
     }
 
-    await Promise.allSettled(
+    const childNodes = await Promise.all(
       nextIncludes.map(async (dom) => {
         const txts = await queryTxtRecord(dom, signal).catch(() => [] as string[]);
         const subSpf = txts.find((t) => /^v=spf1\b/i.test(t.trim()));
         if (subSpf) {
-          await walk(subSpf, depth + 1);
+          return walk(dom, subSpf, depth + 1);
         }
+        return {
+          domain: dom,
+          record: '(missing or unresolvable TXT)',
+          lookupsAdded: 0,
+          children: [],
+        };
       }),
     );
+    node.children = childNodes;
+    return node;
   }
 
-  await walk(initialSpf, 0);
-  return { lookupCount, includedDomains };
+  const tree = await walk(rootDomain, initialSpf, 0);
+  return { lookupCount, includedDomains, tree };
 }
 
 async function queryTlsaRecord(mxHost: string, signal?: AbortSignal): Promise<string[]> {
@@ -134,6 +168,7 @@ export async function analyzeEmailInfrastructure(
   signal?: AbortSignal,
 ): Promise<EmailAnalysisResult> {
   const rawMx = dns?.records.MX ?? [];
+  const isNullMx = rawMx.some((entry) => /^\s*0\s+\.?\s*$/.test(entry.data.trim()));
   const mxParsed = rawMx
     .map((entry) => {
       const parts = entry.data.trim().split(/\s+/);
@@ -141,7 +176,7 @@ export async function analyzeEmailInfrastructure(
       const exchange = (parts[1] ?? parts[0] ?? '').replace(/\.$/, '').toLowerCase();
       return { priority: Number.isNaN(priority) ? 0 : priority, exchange };
     })
-    .filter((m) => Boolean(m.exchange))
+    .filter((m) => Boolean(m.exchange) && m.exchange !== '.')
     .sort((a, b) => a.priority - b.priority);
 
   const txtRecords = (dns?.records.TXT ?? []).map((t) => t.data);
@@ -153,7 +188,7 @@ export async function analyzeEmailInfrastructure(
       queryTxtRecord(`_mta-sts.${domain}`, signal).catch(() => [] as string[]),
       queryTxtRecord(`_smtp._tls.${domain}`, signal).catch(() => [] as string[]),
       queryTxtRecord(`default._bimi.${domain}`, signal).catch(() => [] as string[]),
-      countSpfDnsLookups(spfRecord, signal),
+      countSpfDnsLookups(spfRecord, signal, domain),
       ...COMMON_DKIM_SELECTORS.map((sel) =>
         queryTxtRecord(`${sel}._domainkey.${domain}`, signal)
           .then((txts) => ({ selector: sel, txts }))
@@ -217,11 +252,13 @@ export async function analyzeEmailInfrastructure(
 
   return {
     mxRecords,
+    isNullMx,
     spfRecord,
     spfQualifier: parseSpfQualifier(spfRecord),
     spfLookupCount: spfStats.lookupCount,
     spfExceedsLimit: spfStats.lookupCount > 10,
     spfIncludedDomains: spfStats.includedDomains,
+    spfTree: spfStats.tree,
     dmarcRecord,
     dmarcPolicy: parseDmarcPolicy(dmarcRecord),
     dkimSelectorsFound,

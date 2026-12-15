@@ -1,14 +1,43 @@
-import { ExternalLink, Menu, Radar, ShieldCheck, X } from 'lucide-react';
-import { useState } from 'react';
+import { Download, ExternalLink, Menu, Radar, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 
 const GITHUB_URL = import.meta.env.VITE_GITHUB_URL || 'https://github.com/';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 export function Header() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const location = useLocation();
   const isHome = location.pathname === '/';
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallPrompt(null);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const res = await installPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+    if (res.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
 
   const navItems = [
     { label: 'Home', to: '/', hash: '' },
@@ -74,6 +103,16 @@ export function Header() {
             GitHub
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
+          {installPrompt && (
+            <button
+              type="button"
+              onClick={() => void handleInstallApp()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/20 transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Install App
+            </button>
+          )}
           <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-muted-foreground">
             <ShieldCheck className="h-3.5 w-3.5 text-success" aria-hidden="true" />
             Browser-Only
@@ -113,6 +152,19 @@ export function Header() {
               GitHub
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  void handleInstallApp();
+                }}
+                className="inline-flex w-fit items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Install App
+              </button>
+            )}
           </nav>
         </div>
       )}

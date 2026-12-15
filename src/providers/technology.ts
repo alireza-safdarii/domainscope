@@ -377,13 +377,16 @@ export function detectTechnologiesAndRelationships(params: {
       const cpeParts = cpe.split(':');
       const vendor = cpeParts[3];
       const product = cpeParts[4];
+      const version = cpeParts[5] && cpeParts[5] !== '*' ? cpeParts[5] : undefined;
       if (product) {
         const label = vendor && vendor !== product ? `${vendor} ${product}` : product;
-        const techKey = `Web Server:${label}`;
+        const techKey = `Web Server:${label}:${version ?? ''}`;
         if (!seenTech.has(techKey)) {
           seenTech.add(techKey);
           technologies.push({
             name: label,
+            version,
+            cpe,
             category: 'Web Server',
             confidence: 'medium',
             evidence: `Passive CPE observed on ${ip.ip}: ${cpe}`,
@@ -423,4 +426,169 @@ export function detectTechnologiesAndRelationships(params: {
   }
 
   return { technologies, relationships };
+}
+
+/*
+ * HTTP Response Header Fingerprinting & CPE/CVE Correlation Lab
+ * Pattern approach inspired by: https://github.com/Lissy93/web-check (MIT)
+ * Runs purely in-browser on user-supplied or simulated test headers without CORS violations.
+ */
+export const FAKE_TEST_HTTP_HEADERS = [
+  'HTTP/1.1 200 OK',
+  'Server: nginx/1.18.0 (Ubuntu)',
+  'X-Powered-By: PHP/7.4.33',
+  'X-Generator: WordPress 5.8.2',
+  'CF-RAY: 8f1a2b3c4d5e6f70-FRA',
+  'Strict-Transport-Security: max-age=31536000; includeSubDomains',
+  'X-Content-Type-Options: nosniff',
+].join('\n');
+
+export interface ParsedHeaderTechFinding {
+  name: string;
+  vendor: string;
+  product: string;
+  version?: string;
+  category: TechnologyFinding['category'];
+  headerEvidence: string;
+}
+
+export function parseHttpHeadersForTechnologies(rawHeaders: string): {
+  findings: ParsedHeaderTechFinding[];
+  missingSecurityHeaders: string[];
+} {
+  const lines = rawHeaders
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const headerMap = new Map<string, string[]>();
+  for (const line of lines) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+    const arr = headerMap.get(key) ?? [];
+    arr.push(val);
+    headerMap.set(key, arr);
+  }
+
+  const findings: ParsedHeaderTechFinding[] = [];
+  const serverVals = (headerMap.get('server') ?? []).join(' ');
+  const poweredVals = (headerMap.get('x-powered-by') ?? []).join(' ');
+  const generatorVals = (headerMap.get('x-generator') ?? []).join(' ');
+
+  const matchProduct = (
+    sourceText: string,
+    regex: RegExp,
+    name: string,
+    vendor: string,
+    product: string,
+    category: TechnologyFinding['category'],
+    headerName: string,
+  ) => {
+    const m = sourceText.match(regex);
+    if (m) {
+      findings.push({
+        name,
+        vendor,
+        product,
+        version: m[1] || undefined,
+        category,
+        headerEvidence: `${headerName}: ${sourceText}`,
+      });
+    }
+  };
+
+  matchProduct(
+    serverVals,
+    /\bnginx(?:\/([\d.]+))?/i,
+    'Nginx',
+    'f5',
+    'nginx',
+    'Web Server',
+    'Server',
+  );
+  matchProduct(
+    serverVals,
+    /\bapache(?:\/([\d.]+))?/i,
+    'Apache HTTP Server',
+    'apache',
+    'http_server',
+    'Web Server',
+    'Server',
+  );
+  matchProduct(
+    serverVals,
+    /\bcloudflare\b/i,
+    'Cloudflare Edge',
+    'cloudflare',
+    'cloudflare',
+    'CDN',
+    'Server',
+  );
+  matchProduct(
+    poweredVals,
+    /\bphp(?:\/([\d.]+))?/i,
+    'PHP',
+    'php',
+    'php',
+    'CMS / Framework',
+    'X-Powered-By',
+  );
+  matchProduct(
+    poweredVals,
+    /\bexpress\b/i,
+    'Express.js',
+    'expressjs',
+    'express',
+    'CMS / Framework',
+    'X-Powered-By',
+  );
+  matchProduct(
+    poweredVals,
+    /\bnext\.?js\b/i,
+    'Next.js',
+    'vercel',
+    'next.js',
+    'CMS / Framework',
+    'X-Powered-By',
+  );
+  matchProduct(
+    generatorVals,
+    /\bwordpress(?:\s+([\d.]+))?/i,
+    'WordPress',
+    'wordpress',
+    'wordpress',
+    'CMS / Framework',
+    'X-Generator',
+  );
+  matchProduct(
+    generatorVals,
+    /\bdrupal(?:\s+([\d.]+))?/i,
+    'Drupal',
+    'drupal',
+    'drupal',
+    'CMS / Framework',
+    'X-Generator',
+  );
+
+  if (headerMap.has('cf-ray') && !findings.some((f) => f.vendor === 'cloudflare')) {
+    findings.push({
+      name: 'Cloudflare Proxy / WAF',
+      vendor: 'cloudflare',
+      product: 'cloudflare',
+      category: 'CDN',
+      headerEvidence: `CF-RAY: ${headerMap.get('cf-ray')?.[0] ?? ''}`,
+    });
+  }
+
+  const requiredSecurityHeaders = [
+    'strict-transport-security',
+    'content-security-policy',
+    'x-frame-options',
+    'x-content-type-options',
+  ];
+  const missingSecurityHeaders = requiredSecurityHeaders.filter((h) => !headerMap.has(h));
+
+  return { findings, missingSecurityHeaders };
 }
