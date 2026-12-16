@@ -686,7 +686,8 @@ export async function runDomainScopeAnalysis(
     target.kind === 'domain'
       ? detectPassiveOriginExposure({
           technologies,
-          primaryIps: ipItems,
+          primaryIps: ipItems.filter((i) => rootIpSet.has(i.ip)),
+          allIps: ipItems,
           subdomains: subItems,
           email: emailAnalysis,
           historical: historicalEvents,

@@ -1731,31 +1731,83 @@ export function ExposureSection({ analysis }: { analysis: DomainScopeAnalysis })
     originExposureClues,
   } = analysis.exposure;
 
+  const behindCdn = analysis.technologies.some((t) => t.category === 'CDN' || t.category === 'WAF');
+  const shodanSslPivotUrl = sanitizeExternalUrl(
+    `https://www.shodan.io/search?query=${encodeURIComponent(`ssl:"${analysis.target.normalized}" -org:"Cloudflare"`)}`,
+  );
+
   return (
     <Card>
       <CardHeader>
         <CardTitle>Passive Exposure &amp; Origin Intelligence</CardTitle>
         <CardDescription>
-          Passive datasets only (Shodan InternetDB, MDN Observatory, dangling CNAME checks, passive
-          origin IP clues). Zero active port scanning or intrusive probing.
+          Passive datasets only (CDN/Cloudflare origin leaks, Shodan InternetDB, MDN Observatory,
+          dangling CNAME checks). Zero active port scanning or intrusive probing.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-xs">
-        {originExposureClues.length > 0 && (
-          <div className="rounded-lg border border-warning/40 bg-warning/5 p-3.5 space-y-2">
-            <p className="font-semibold text-warning">
-              Passive CDN Origin Exposure Clues ({originExposureClues.length})
+        <div
+          className={`rounded-lg border p-3.5 space-y-2 ${
+            originExposureClues.length > 0
+              ? 'border-warning/40 bg-warning/5'
+              : 'border-border bg-surface'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p
+              className={`font-semibold ${
+                originExposureClues.length > 0 ? 'text-warning' : 'text-foreground'
+              }`}
+            >
+              CDN / Cloudflare Origin IP Exposure Check ({originExposureClues.length} candidate
+              {originExposureClues.length === 1 ? '' : 's'})
             </p>
-            {originExposureClues.map((clue) => (
-              <div key={`${clue.indicator}-${clue.ip}`} className="space-y-0.5">
-                <p className="text-foreground">
-                  <strong>{clue.indicator}</strong> → <IocPivotLink target={clue.ip} />
-                </p>
-                <p className="text-muted-foreground">{clue.evidence}</p>
-              </div>
-            ))}
+            <div className="flex items-center gap-2">
+              <Badge variant={behindCdn ? 'accent' : 'unknown'}>
+                {behindCdn ? 'Behind CDN / WAF' : 'Direct / Non-CDN Primary IP'}
+              </Badge>
+              {shodanSslPivotUrl && (
+                <a
+                  href={shodanSslPivotUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-accent hover:underline"
+                >
+                  Shodan SSL Pivot <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
           </div>
-        )}
+
+          {originExposureClues.length > 0 ? (
+            <div className="space-y-2">
+              {originExposureClues.map((clue) => (
+                <div
+                  key={`${clue.indicator}-${clue.ip}`}
+                  className="rounded border border-border bg-background/70 p-2.5 space-y-0.5"
+                >
+                  <p className="text-foreground">
+                    <strong>{clue.indicator}</strong> → <IocPivotLink target={clue.ip} />
+                  </p>
+                  <p className="text-muted-foreground">{clue.evidence}</p>
+                </div>
+              ))}
+            </div>
+          ) : behindCdn ? (
+            <p className="text-muted-foreground">
+              Target is fronted by a CDN/WAF, and no unproxied origin IP leaks were observed across
+              resolved subdomains, MX records, SPF <code>ip4:</code> records, or OTX historical
+              passive DNS. Origin servers cannot be enumerated passively when all DNS records are
+              cleanly proxied without paid historical/cert-hash scanners (e.g. Shodan/Censys SSL
+              search).
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              Primary IP is not fronted by a detected CDN/WAF proxy — the direct hosting IPs are
+              already visible in IP Intelligence and Overview.
+            </p>
+          )}
+        </div>
 
         {danglingSubdomains.length > 0 && (
           <div className="rounded-lg border border-warning/40 bg-warning/5 p-3.5 space-y-1.5">

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { detectPassiveOriginExposure } from '@/modules/osint/origin-exposure';
 import {
   checkHibpPwnedHashRange,
   enrichCvesWithEpssAndCircl,
@@ -347,5 +348,122 @@ describe('Additional Keyless CORS Providers', () => {
     expect(
       (bundle.objects as Array<{ type: string }>).some((o) => o.type === 'vulnerability'),
     ).toBe(true);
+  });
+
+  it('detects direct origin IP leaks via subdomains and SPF ip4 while ignoring secondary CDN IPs', () => {
+    const clues = detectPassiveOriginExposure({
+      technologies: [
+        {
+          name: 'Cloudflare',
+          category: 'CDN',
+          confidence: 'high',
+          evidence: 'NS cloudflare.com',
+          source: 'DoH',
+        },
+      ],
+      primaryIps: [
+        {
+          ip: '104.21.10.5',
+          version: 4,
+          reverseDns: [],
+          asnName: 'CLOUDFLARENET',
+          abuseContacts: [],
+          openPorts: [],
+          cpes: [],
+          cves: [],
+          tags: [],
+          hostnames: [],
+          coHostedDomains: [],
+          sources: ['RIPEstat'],
+        },
+      ],
+      allIps: [
+        {
+          ip: '104.21.10.5',
+          version: 4,
+          reverseDns: [],
+          asnName: 'CLOUDFLARENET',
+          abuseContacts: [],
+          openPorts: [],
+          cpes: [],
+          cves: [],
+          tags: [],
+          hostnames: [],
+          coHostedDomains: [],
+          sources: ['RIPEstat'],
+        },
+        {
+          ip: '172.67.20.9',
+          version: 4,
+          reverseDns: [],
+          asnName: 'CLOUDFLARENET',
+          abuseContacts: [],
+          openPorts: [],
+          cpes: [],
+          cves: [],
+          tags: [],
+          hostnames: [],
+          coHostedDomains: [],
+          sources: ['RIPEstat'],
+        },
+        {
+          ip: '93.184.216.34',
+          version: 4,
+          reverseDns: [],
+          asnName: 'HETZNER-AS',
+          abuseContacts: [],
+          openPorts: [],
+          cpes: [],
+          cves: [],
+          tags: [],
+          hostnames: [],
+          coHostedDomains: [],
+          sources: ['RIPEstat'],
+        },
+      ],
+      subdomains: [
+        {
+          hostname: 'www.target.example',
+          source: 'CT',
+          resolves: true,
+          resolvedIps: ['172.67.20.9'],
+        },
+        {
+          hostname: 'direct.target.example',
+          source: 'CT',
+          resolves: true,
+          resolvedIps: ['93.184.216.34'],
+        },
+      ],
+      email: {
+        mxRecords: [],
+        isNullMx: false,
+        spfRecord: 'v=spf1 ip4:45.33.32.156 ~all',
+        spfQualifier: 'softfail (~all)',
+        spfLookupCount: 0,
+        spfExceedsLimit: false,
+        spfIncludedDomains: [],
+        dmarcRecord: null,
+        dmarcPolicy: 'missing',
+        dkimSelectorsFound: [],
+        dkimCheckedSelectors: [],
+        mtaStsRecord: null,
+        tlsRptRecord: null,
+        bimiRecord: null,
+        daneTlsaRecords: [],
+        emailProviderGuess: null,
+        mxIpReputationTargets: [],
+        notes: [],
+      },
+      historical: [],
+    });
+
+    expect(clues.some((c) => c.ip === '172.67.20.9')).toBe(false);
+    expect(
+      clues.some((c) => c.ip === '93.184.216.34' && c.indicator === 'direct.target.example'),
+    ).toBe(true);
+    expect(clues.some((c) => c.ip === '45.33.32.156' && c.indicator.includes('SPF TXT'))).toBe(
+      true,
+    );
   });
 });
