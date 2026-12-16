@@ -191,6 +191,7 @@ export interface TechnologyFinding {
     | 'CMS / Framework'
     | 'Analytics / Verification'
     | 'Payment / SaaS'
+    | 'Programming Language'
     | 'Security';
   confidence: ConfidenceLevel;
   evidence: string;
@@ -369,6 +370,7 @@ export interface DomainScopeAnalysis {
   distributedChecks?: DistributedCheckReport | null;
   emailExposures?: EmailBreachExposure[];
   publicMentions?: GitHubRepoMention[];
+  hostTechMatrix?: HostTechCveEntry[];
   graph: {
     nodes: GraphNodeData[];
     edges: GraphEdgeData[];
@@ -420,6 +422,34 @@ export interface GitHubRepoMention {
   description?: string;
   stars: number;
   updatedAt: string;
+}
+
+export interface HostTechCveEntry {
+  host: string;
+  relation: 'Root Target' | 'Subdomain' | 'Related SAN Domain' | 'Co-Hosted Domain';
+  resolvedIps: string[];
+  status: 'idle' | 'scanning' | 'scanned' | 'error';
+  headerSource?: string;
+  statusLine?: string;
+  languages: string[];
+  technologies: Array<{
+    name: string;
+    version?: string;
+    category: string;
+    evidence: string;
+    source: string;
+    vendor?: string;
+    product?: string;
+  }>;
+  cves: Array<{
+    cve: string;
+    cvss?: number;
+    summary?: string;
+    product?: string;
+    source: string;
+  }>;
+  missingSecurityHeaders: string[];
+  error?: string;
 }
 
 export interface TyposquatFinding {

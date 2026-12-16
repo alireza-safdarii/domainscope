@@ -3,25 +3,34 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Download,
   ExternalLink,
   FlaskConical,
   Globe,
   Info,
   KeyRound,
+  Layers,
   Loader2,
   MapPin,
+  Play,
   Search,
   ShieldAlert,
+  Square,
   Terminal,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import type { EmailAnalysisResult, SpfTreeNode } from '@/modules/osint/email-analysis';
 import { checkHibpPwnedHashRange } from '@/providers/enrichment';
-import { queryNvdOrCirclProductCves, runDistributedNetworkCheck } from '@/providers/live-recon';
+import {
+  buildInitialHostTechMatrix,
+  queryNvdOrCirclProductCves,
+  runDistributedNetworkCheck,
+  scanHostTechLanguageAndCves,
+} from '@/providers/live-recon';
 import {
   FAKE_TEST_HTTP_HEADERS,
   parseHttpHeadersForTechnologies,
@@ -30,9 +39,10 @@ import {
 import type {
   DistributedCheckReport,
   DomainScopeAnalysis,
+  HostTechCveEntry,
   ScanDiffSummary,
 } from '@/types/intelligence';
-import { sanitizeExternalUrl } from '@/utils/security';
+import { escapeCsvCell, sanitizeExternalUrl } from '@/utils/security';
 
 export function SectionLoadingSkeleton({ title }: { title: string }) {
   return (
@@ -964,12 +974,159 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
   );
   const [scanningHeaders, setScanningHeaders] = useState(false);
 
+  // Multi-Target Subdomain & Related-Domain Tech / Language / CVE Matrix state
+  const [matrixRows, setMatrixRows] = useState<HostTechCveEntry[]>(
+    () => analysis.hostTechMatrix ?? buildInitialHostTechMatrix(analysis),
+  );
+  const [matrixFilter, setMatrixFilter] = useState<'all' | 'subdomains' | 'related' | 'with_cves'>(
+    'all',
+  );
+  const [matrixQuery, setMatrixQuery] = useState('');
+  const [batchScanning, setBatchScanning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setMatrixRows(analysis.hostTechMatrix ?? buildInitialHostTechMatrix(analysis));
+  }, [analysis]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
   useEffect(() => {
     if (liveHeaders?.rawHeaders) {
       setRawHeaders((prev) => prev || liveHeaders.rawHeaders);
       setMissingHeaders(liveHeaders.missingSecurityHeaders);
     }
   }, [liveHeaders?.rawHeaders, liveHeaders?.missingSecurityHeaders]);
+
+  const filteredMatrixRows = useMemo(() => {
+    const q = matrixQuery.trim().toLowerCase();
+    return matrixRows.filter((row) => {
+      if (matrixFilter === 'subdomains' && row.relation !== 'Subdomain') return false;
+      if (
+        matrixFilter === 'related' &&
+        row.relation !== 'Related SAN Domain' &&
+        row.relation !== 'Co-Hosted Domain'
+      ) {
+        return false;
+      }
+      if (matrixFilter === 'with_cves' && row.cves.length === 0) return false;
+      if (!q) return true;
+      return (
+        row.host.toLowerCase().includes(q) ||
+        row.resolvedIps.some((ip) => ip.includes(q)) ||
+        row.languages.some((l) => l.toLowerCase().includes(q)) ||
+        row.technologies.some((t) => t.name.toLowerCase().includes(q)) ||
+        row.cves.some((c) => c.cve.toLowerCase().includes(q))
+      );
+    });
+  }, [matrixRows, matrixFilter, matrixQuery]);
+
+  const handleScanSingleHost = async (hostName: string) => {
+    const ipCache = new Map(
+      (analysis.ips.value ?? []).map((i) => [i.ip, { cpes: i.cpes, cves: i.cves }]),
+    );
+    const cveCache = new Map<string, Array<{ cve: string; cvss?: number; summary?: string }>>();
+    const targetRow = matrixRows.find((r) => r.host === hostName);
+    if (!targetRow) return;
+    setMatrixRows((prev) =>
+      prev.map((r) => (r.host === hostName ? { ...r, status: 'scanning' } : r)),
+    );
+    const updated = await scanHostTechLanguageAndCves(targetRow, ipCache, cveCache);
+    setMatrixRows((prev) => prev.map((r) => (r.host === hostName ? updated : r)));
+  };
+
+  const handleBatchScanMatrix = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const candidates = filteredMatrixRows.filter(
+      (r) => !r.headerSource || r.status === 'idle' || r.status === 'error',
+    );
+    const toScan =
+      candidates.length > 0 ? candidates.slice(0, 25) : filteredMatrixRows.slice(0, 15);
+    if (toScan.length === 0) return;
+
+    const ipCache = new Map(
+      (analysis.ips.value ?? []).map((i) => [i.ip, { cpes: i.cpes, cves: i.cves }]),
+    );
+    const cveCache = new Map<string, Array<{ cve: string; cvss?: number; summary?: string }>>();
+
+    setBatchScanning(true);
+    setBatchProgress({ done: 0, total: toScan.length });
+
+    let completed = 0;
+    const concurrency = 2;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < toScan.length && !controller.signal.aborted) {
+        const idx = cursor;
+        cursor += 1;
+        const row = toScan[idx];
+        if (!row) continue;
+        setMatrixRows((prev) =>
+          prev.map((r) => (r.host === row.host ? { ...r, status: 'scanning' } : r)),
+        );
+        const updated = await scanHostTechLanguageAndCves(
+          row,
+          ipCache,
+          cveCache,
+          controller.signal,
+        );
+        completed += 1;
+        setMatrixRows((prev) => prev.map((r) => (r.host === row.host ? updated : r)));
+        setBatchProgress({ done: completed, total: toScan.length });
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    setBatchScanning(false);
+  };
+
+  const handleExportMatrixCsv = () => {
+    const header = [
+      'host',
+      'relation',
+      'resolved_ips',
+      'languages',
+      'technologies',
+      'cves',
+      'header_source',
+      'missing_security_headers',
+    ];
+    const lines = [
+      header,
+      ...matrixRows.map((r) => [
+        r.host,
+        r.relation,
+        r.resolvedIps.join('; '),
+        r.languages.join('; '),
+        r.technologies.map((t) => `${t.name}${t.version ? ` ${t.version}` : ''}`).join('; '),
+        r.cves.map((c) => `${c.cve}${c.cvss !== undefined ? ` (CVSS ${c.cvss})` : ''}`).join('; '),
+        r.headerSource ?? '',
+        r.missingSecurityHeaders.join('; '),
+      ]),
+    ]
+      .map((cols) => cols.map((c) => escapeCsvCell(c)).join(','))
+      .join('\n');
+
+    const blob = new Blob([lines], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `domainscope-tech-cve-matrix-${analysis.target.normalized.replace(/[^a-z0-9.-]/gi, '_')}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const runHeaderCveScan = async (inputText: string) => {
     setScanningHeaders(true);
@@ -1048,6 +1205,259 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
                   </p>
                 </div>
               ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Subdomain & Related-Domain Tech, Programming Language & CVE Matrix */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-accent" aria-hidden="true" />
+              <CardTitle className="text-base">
+                Subdomains &amp; Related Domains: Tech, Language &amp; CVE Matrix (
+                {matrixRows.length})
+              </CardTitle>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {batchScanning ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  <Square className="h-3.5 w-3.5 text-critical" />
+                  Stop Scan ({batchProgress.done}/{batchProgress.total})
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={filteredMatrixRows.length === 0}
+                  onClick={() => void handleBatchScanMatrix()}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Scan All Subdomains &amp; Related Hosts
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={matrixRows.length === 0}
+                onClick={handleExportMatrixCsv}
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </Button>
+            </div>
+          </div>
+          <CardDescription className="text-xs">
+            Inspects every discovered subdomain, SAN sibling domain, and co-hosted domain for
+            backend programming languages (PHP, ASP.NET, Node.js, Java, Python, Ruby), web
+            servers/frameworks, and correlated CVEs via live HTTP headers, Shodan InternetDB CPEs,
+            and NIST NVD / CIRCL.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 text-xs">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All Hosts (${matrixRows.length})` },
+                  {
+                    id: 'subdomains',
+                    label: `Subdomains (${matrixRows.filter((r) => r.relation === 'Subdomain').length})`,
+                  },
+                  {
+                    id: 'related',
+                    label: `Related / Co-Hosted (${matrixRows.filter((r) => r.relation === 'Related SAN Domain' || r.relation === 'Co-Hosted Domain').length})`,
+                  },
+                  {
+                    id: 'with_cves',
+                    label: `With CVEs (${matrixRows.filter((r) => r.cves.length > 0).length})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMatrixFilter(tab.id)}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    matrixFilter === tab.id
+                      ? 'border-accent bg-accent/15 text-accent'
+                      : 'border-border bg-surface text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={matrixQuery}
+              onChange={(e) => setMatrixQuery(e.target.value)}
+              placeholder="Filter host, IP, language, tech, CVE..."
+              aria-label="Filter host technology and CVE matrix"
+              className="w-full md:w-72 rounded-md border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            />
+          </div>
+
+          {filteredMatrixRows.length === 0 ? (
+            <p className="text-muted-foreground">
+              No matching subdomains or related domains found.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-surface text-muted-foreground">
+                  <tr>
+                    <th className="p-2.5 font-medium">Host &amp; Relation</th>
+                    <th className="p-2.5 font-medium">Language / Runtime</th>
+                    <th className="p-2.5 font-medium">Technologies &amp; Stack</th>
+                    <th className="p-2.5 font-medium">Correlated CVEs</th>
+                    <th className="p-2.5 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border bg-background/50 align-top">
+                  {filteredMatrixRows.map((row) => (
+                    <tr key={row.host}>
+                      <td className="p-2.5 space-y-1 min-w-[180px]">
+                        <div className="font-mono font-semibold text-foreground break-all">
+                          {row.host}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          <Badge>{row.relation}</Badge>
+                          {row.resolvedIps.slice(0, 2).map((ip) => (
+                            <span
+                              key={ip}
+                              className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                            >
+                              {ip}
+                            </span>
+                          ))}
+                        </div>
+                        {row.statusLine && (
+                          <p className="text-[10px] text-muted-foreground">{row.statusLine}</p>
+                        )}
+                      </td>
+                      <td className="p-2.5 min-w-[130px]">
+                        {row.languages.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {row.languages.map((lang) => (
+                              <Badge key={lang} variant="accent">
+                                {lang}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {row.headerSource ? 'Not exposed' : '—'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-2.5 min-w-[190px]">
+                        {row.technologies.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {row.technologies.slice(0, 6).map((t) => (
+                              <span
+                                key={`${t.name}-${t.version ?? ''}`}
+                                className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                                title={`${t.source}: ${t.evidence}`}
+                              >
+                                {t.name}
+                                {t.version ? ` ${t.version}` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {row.status === 'scanned'
+                              ? 'None detected'
+                              : 'Awaiting live header scan'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-2.5 min-w-[200px]">
+                        {row.cves.length > 0 ? (
+                          <div className="space-y-1">
+                            {row.cves.slice(0, 5).map((c) => (
+                              <div key={c.cve} className="text-[11px]">
+                                <a
+                                  href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c.cve)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-mono font-semibold text-warning hover:underline"
+                                >
+                                  {c.cve}
+                                </a>
+                                {c.cvss !== undefined && (
+                                  <span className="text-muted-foreground"> (CVSS {c.cvss})</span>
+                                )}
+                                {c.product && (
+                                  <span className="text-muted-foreground"> • {c.product}</span>
+                                )}
+                              </div>
+                            ))}
+                            {row.cves.length > 5 && (
+                              <span className="text-[10px] text-muted-foreground">
+                                +{row.cves.length - 5} more CVEs
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">None indexed</span>
+                        )}
+                      </td>
+                      <td className="p-2.5 space-y-1.5 min-w-[125px]">
+                        <div>
+                          <Badge
+                            variant={
+                              row.status === 'scanned'
+                                ? 'clean'
+                                : row.status === 'scanning'
+                                  ? 'warning'
+                                  : row.status === 'error'
+                                    ? 'problem'
+                                    : 'unknown'
+                            }
+                          >
+                            {row.headerSource
+                              ? row.headerSource
+                                  .replace(' HTTP Headers', '')
+                                  .replace(' HTTP Probe', '')
+                              : row.status === 'scanned'
+                                ? 'IP Enriched'
+                                : row.status === 'scanning'
+                                  ? 'Scanning...'
+                                  : row.status === 'error'
+                                    ? 'Unavailable'
+                                    : 'Pending'}
+                          </Badge>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-[11px]"
+                          disabled={row.status === 'scanning' || batchScanning}
+                          onClick={() => void handleScanSingleHost(row.host)}
+                        >
+                          {row.status === 'scanning' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Play className="h-3 w-3" />
+                          )}
+                          Scan Host
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </CardContent>

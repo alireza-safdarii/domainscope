@@ -473,9 +473,20 @@ export function parseHttpHeadersForTechnologies(rawHeaders: string): {
   }
 
   const findings: ParsedHeaderTechFinding[] = [];
+  const seenKeys = new Set<string>();
+  const addFinding = (item: ParsedHeaderTechFinding) => {
+    const key = `${item.category}:${item.name}:${item.version ?? ''}`.toLowerCase();
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    findings.push(item);
+  };
+
   const serverVals = (headerMap.get('server') ?? []).join(' ');
   const poweredVals = (headerMap.get('x-powered-by') ?? []).join(' ');
   const generatorVals = (headerMap.get('x-generator') ?? []).join(' ');
+  const cookieVals = (headerMap.get('set-cookie') ?? []).join(' ');
+  const linkVals = (headerMap.get('link') ?? []).join(' ');
+  const turboVals = (headerMap.get('x-turbo-charged-by') ?? []).join(' ');
 
   const matchProduct = (
     sourceText: string,
@@ -488,23 +499,33 @@ export function parseHttpHeadersForTechnologies(rawHeaders: string): {
   ) => {
     const m = sourceText.match(regex);
     if (m) {
-      findings.push({
+      addFinding({
         name,
         vendor,
         product,
         version: m[1] || undefined,
         category,
-        headerEvidence: `${headerName}: ${sourceText}`,
+        headerEvidence: `${headerName}: ${sourceText.slice(0, 120)}`,
       });
     }
   };
 
+  // Web servers & edge proxies
   matchProduct(
     serverVals,
     /\bnginx(?:\/([\d.]+))?/i,
     'Nginx',
     'f5',
     'nginx',
+    'Web Server',
+    'Server',
+  );
+  matchProduct(
+    serverVals,
+    /\bopenresty(?:\/([\d.]+))?/i,
+    'OpenResty',
+    'openresty',
+    'openresty',
     'Web Server',
     'Server',
   );
@@ -518,6 +539,35 @@ export function parseHttpHeadersForTechnologies(rawHeaders: string): {
     'Server',
   );
   matchProduct(
+    `${serverVals} ${turboVals}`,
+    /\blitespeed(?:\/([\d.]+))?/i,
+    'LiteSpeed',
+    'litespeedtech',
+    'openlitespeed',
+    'Web Server',
+    turboVals ? 'X-Turbo-Charged-By' : 'Server',
+  );
+  matchProduct(
+    serverVals,
+    /\bmicrosoft-iis(?:\/([\d.]+))?/i,
+    'Microsoft IIS',
+    'microsoft',
+    'internet_information_services',
+    'Web Server',
+    'Server',
+  );
+  matchProduct(serverVals, /\bcaddy\b/i, 'Caddy', 'caddyserver', 'caddy', 'Web Server', 'Server');
+  matchProduct(
+    serverVals,
+    /\bgunicorn(?:\/([\d.]+))?/i,
+    'Gunicorn',
+    'gunicorn',
+    'gunicorn',
+    'Web Server',
+    'Server',
+  );
+  matchProduct(serverVals, /\buvicorn\b/i, 'Uvicorn', 'encode', 'uvicorn', 'Web Server', 'Server');
+  matchProduct(
     serverVals,
     /\bcloudflare\b/i,
     'Cloudflare Edge',
@@ -527,14 +577,119 @@ export function parseHttpHeadersForTechnologies(rawHeaders: string): {
     'Server',
   );
   matchProduct(
+    serverVals,
+    /\barvancloud\b/i,
+    'ArvanCloud Edge',
+    'arvancloud',
+    'arvancloud',
+    'CDN',
+    'Server',
+  );
+
+  // Programming languages & frameworks from X-Powered-By, Set-Cookie, and specialized headers
+  matchProduct(
     poweredVals,
     /\bphp(?:\/([\d.]+))?/i,
     'PHP',
     'php',
     'php',
-    'CMS / Framework',
+    'Programming Language',
     'X-Powered-By',
   );
+  if (/\bPHPSESSID\b/i.test(cookieVals) || /\blaravel_session\b/i.test(cookieVals)) {
+    addFinding({
+      name: 'PHP',
+      vendor: 'php',
+      product: 'php',
+      category: 'Programming Language',
+      headerEvidence: `Set-Cookie: ${/\blaravel_session\b/i.test(cookieVals) ? 'laravel_session' : 'PHPSESSID'}`,
+    });
+  }
+  if (/\blaravel_session\b/i.test(cookieVals)) {
+    addFinding({
+      name: 'Laravel',
+      vendor: 'laravel',
+      product: 'laravel',
+      category: 'CMS / Framework',
+      headerEvidence: 'Set-Cookie: laravel_session',
+    });
+  }
+
+  if (
+    /\basp\.net\b/i.test(poweredVals) ||
+    headerMap.has('x-aspnet-version') ||
+    headerMap.has('x-aspnetmvc-version') ||
+    /\bASP\.NET_SessionId\b/i.test(cookieVals) ||
+    /\.ASPXAUTH/i.test(cookieVals)
+  ) {
+    const aspVer = headerMap.get('x-aspnet-version')?.[0];
+    addFinding({
+      name: 'ASP.NET (.NET / C#)',
+      vendor: 'microsoft',
+      product: 'asp.net',
+      version: aspVer,
+      category: 'Programming Language',
+      headerEvidence: aspVer
+        ? `X-AspNet-Version: ${aspVer}`
+        : headerMap.has('x-aspnetmvc-version')
+          ? `X-AspNetMvc-Version: ${headerMap.get('x-aspnetmvc-version')?.[0] ?? ''}`
+          : /\basp\.net\b/i.test(poweredVals)
+            ? `X-Powered-By: ${poweredVals}`
+            : 'Set-Cookie: ASP.NET_SessionId',
+    });
+  }
+
+  if (/\bJSESSIONID\b/i.test(cookieVals) || /\bservlet\b|\bjsp\b/i.test(poweredVals)) {
+    addFinding({
+      name: 'Java (Servlet / JVM)',
+      vendor: 'oracle',
+      product: 'jdk',
+      category: 'Programming Language',
+      headerEvidence: /\bJSESSIONID\b/i.test(cookieVals)
+        ? 'Set-Cookie: JSESSIONID'
+        : `X-Powered-By: ${poweredVals}`,
+    });
+  }
+
+  if (/\bexpress\b|\bnext\.?js\b/i.test(poweredVals) || /\bconnect\.sid\b/i.test(cookieVals)) {
+    addFinding({
+      name: 'Node.js',
+      vendor: 'nodejs',
+      product: 'node.js',
+      category: 'Programming Language',
+      headerEvidence: /\bconnect\.sid\b/i.test(cookieVals)
+        ? 'Set-Cookie: connect.sid'
+        : `X-Powered-By: ${poweredVals}`,
+    });
+  }
+
+  if (
+    /\bgunicorn\b|\buvicorn\b|\bwerkzeug\b|\bwaitress\b/i.test(serverVals) ||
+    /\bcsrftoken\b/i.test(cookieVals)
+  ) {
+    addFinding({
+      name: 'Python',
+      vendor: 'python',
+      product: 'python',
+      category: 'Programming Language',
+      headerEvidence: /\bcsrftoken\b/i.test(cookieVals)
+        ? 'Set-Cookie: csrftoken'
+        : `Server: ${serverVals}`,
+    });
+  }
+
+  if (/\bphusion passenger\b/i.test(poweredVals) || /\b_rails_session\b/i.test(cookieVals)) {
+    addFinding({
+      name: 'Ruby',
+      vendor: 'ruby-lang',
+      product: 'ruby',
+      category: 'Programming Language',
+      headerEvidence: /\b_rails_session\b/i.test(cookieVals)
+        ? 'Set-Cookie: _rails_session'
+        : `X-Powered-By: ${poweredVals}`,
+    });
+  }
+
   matchProduct(
     poweredVals,
     /\bexpress\b/i,
@@ -554,14 +709,25 @@ export function parseHttpHeadersForTechnologies(rawHeaders: string): {
     'X-Powered-By',
   );
   matchProduct(
-    generatorVals,
+    `${generatorVals} ${linkVals}`,
     /\bwordpress(?:\s+([\d.]+))?/i,
     'WordPress',
     'wordpress',
     'wordpress',
     'CMS / Framework',
-    'X-Generator',
+    generatorVals ? 'X-Generator' : 'Link',
   );
+  if (/wp-json/i.test(linkVals) || headerMap.has('x-pingback')) {
+    addFinding({
+      name: 'WordPress',
+      vendor: 'wordpress',
+      product: 'wordpress',
+      category: 'CMS / Framework',
+      headerEvidence: headerMap.has('x-pingback')
+        ? `X-Pingback: ${headerMap.get('x-pingback')?.[0] ?? ''}`
+        : 'Link: wp-json API',
+    });
+  }
   matchProduct(
     generatorVals,
     /\bdrupal(?:\s+([\d.]+))?/i,
@@ -573,12 +739,30 @@ export function parseHttpHeadersForTechnologies(rawHeaders: string): {
   );
 
   if (headerMap.has('cf-ray') && !findings.some((f) => f.vendor === 'cloudflare')) {
-    findings.push({
+    addFinding({
       name: 'Cloudflare Proxy / WAF',
       vendor: 'cloudflare',
       product: 'cloudflare',
       category: 'CDN',
       headerEvidence: `CF-RAY: ${headerMap.get('cf-ray')?.[0] ?? ''}`,
+    });
+  }
+  if (headerMap.has('x-vercel-id')) {
+    addFinding({
+      name: 'Vercel Edge Network',
+      vendor: 'vercel',
+      product: 'vercel',
+      category: 'CDN',
+      headerEvidence: `X-Vercel-Id: ${headerMap.get('x-vercel-id')?.[0] ?? ''}`,
+    });
+  }
+  if (headerMap.has('x-nf-request-id')) {
+    addFinding({
+      name: 'Netlify Edge',
+      vendor: 'netlify',
+      product: 'netlify',
+      category: 'CDN',
+      headerEvidence: `X-NF-Request-ID: ${headerMap.get('x-nf-request-id')?.[0] ?? ''}`,
     });
   }
 

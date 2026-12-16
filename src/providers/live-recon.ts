@@ -1,9 +1,13 @@
+import { getDomain } from 'tldts';
 import { queryCirclVendorProductCves } from '@/providers/enrichment';
 import type {
   DistributedCheckNodeResult,
   DistributedCheckReport,
+  DomainScopeAnalysis,
   EmailBreachExposure,
   GitHubRepoMention,
+  HostTechCveEntry,
+  IpIntelligenceData,
   LiveHttpHeaderSnapshot,
 } from '@/types/intelligence';
 import { parseHttpHeadersForTechnologies } from '@/providers/technology';
@@ -306,73 +310,90 @@ export async function runDistributedNetworkCheck(
 export async function fetchLiveHttpHeaders(
   targetDomainOrIp: string,
   signal?: AbortSignal,
+  preferGlobalping = false,
 ): Promise<LiveHttpHeaderSnapshot> {
   const fetchedAt = new Date().toISOString();
-  const htRes = await fetchTextWithGuard(
-    `https://api.hackertarget.com/httpheaders/?q=${encodeURIComponent(`https://${targetDomainOrIp}`)}`,
-    { timeoutMs: 6500, maxRetries: 0, signal },
-  );
 
-  if (
-    htRes.ok &&
-    htRes.data &&
-    !/^error\b/i.test(htRes.data.trim()) &&
-    !/API count exceeded/i.test(htRes.data) &&
-    htRes.data.includes(':')
-  ) {
-    const rawHeaders = htRes.data.trim().slice(0, 4000);
-    const parsed = parseHttpHeadersForTechnologies(rawHeaders);
-    const statusLine = rawHeaders.split(/\r?\n/)[0]?.trim();
-    return {
-      rawHeaders,
-      source: 'HackerTarget HTTP Headers',
-      fetchedAt,
-      statusLine,
-      missingSecurityHeaders: parsed.missingSecurityHeaders,
-    };
-  }
+  const tryHackerTarget = async (): Promise<LiveHttpHeaderSnapshot | null> => {
+    const htRes = await fetchTextWithGuard(
+      `https://api.hackertarget.com/httpheaders/?q=${encodeURIComponent(`https://${targetDomainOrIp}`)}`,
+      { timeoutMs: 6500, maxRetries: 0, signal },
+    );
+    if (
+      htRes.ok &&
+      htRes.data &&
+      !/^error\b/i.test(htRes.data.trim()) &&
+      !/API count exceeded/i.test(htRes.data) &&
+      htRes.data.includes(':')
+    ) {
+      const rawHeaders = htRes.data.trim().slice(0, 4000);
+      const parsed = parseHttpHeadersForTechnologies(rawHeaders);
+      const statusLine = rawHeaders.split(/\r?\n/)[0]?.trim();
+      return {
+        rawHeaders,
+        source: 'HackerTarget HTTP Headers',
+        fetchedAt,
+        statusLine,
+        missingSecurityHeaders: parsed.missingSecurityHeaders,
+      };
+    }
+    return null;
+  };
 
-  // Fallback to jsDelivr Globalping HTTP HEAD probe
-  const gpCreate = await fetchJsonWithGuard<GlobalpingCreateResponse>(
-    'https://api.globalping.io/v1/measurements',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        type: 'http',
-        target: targetDomainOrIp,
-        limit: 1,
-        measurementOptions: { request: { method: 'HEAD', path: '/' } },
-      }),
-      timeoutMs: 6000,
-      maxRetries: 0,
-      signal,
-    },
-  );
-
-  if (gpCreate.ok && gpCreate.data?.id) {
-    for (let i = 0; i < 2; i += 1) {
-      await cancellableDelay(1200, signal).catch(() => undefined);
-      if (signal?.aborted) break;
-      const gpPoll = await fetchJsonWithGuard<GlobalpingMeasurementResponse>(
-        `https://api.globalping.io/v1/measurements/${encodeURIComponent(gpCreate.data.id)}`,
-        { timeoutMs: 5500, maxRetries: 0, signal },
-      );
-      const first = gpPoll.data?.results?.[0]?.result;
-      if (gpPoll.ok && gpPoll.data?.status === 'finished' && first?.rawHeaders) {
-        const parsed = parseHttpHeadersForTechnologies(first.rawHeaders);
-        return {
-          rawHeaders: first.rawHeaders.slice(0, 4000),
-          source: 'Globalping HTTP Probe',
-          fetchedAt,
-          statusLine:
-            typeof first.statusCode === 'number'
-              ? `HTTP ${first.statusCode} ${first.statusCodeName ?? ''}`.trim()
-              : undefined,
-          missingSecurityHeaders: parsed.missingSecurityHeaders,
-        };
+  const tryGlobalping = async (): Promise<LiveHttpHeaderSnapshot | null> => {
+    const gpCreate = await fetchJsonWithGuard<GlobalpingCreateResponse>(
+      'https://api.globalping.io/v1/measurements',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          type: 'http',
+          target: targetDomainOrIp,
+          limit: 1,
+          measurementOptions: { request: { method: 'HEAD', path: '/' } },
+        }),
+        timeoutMs: 6000,
+        maxRetries: 0,
+        signal,
+      },
+    );
+    if (gpCreate.ok && gpCreate.data?.id) {
+      for (let i = 0; i < 2; i += 1) {
+        await cancellableDelay(1100, signal).catch(() => undefined);
+        if (signal?.aborted) break;
+        const gpPoll = await fetchJsonWithGuard<GlobalpingMeasurementResponse>(
+          `https://api.globalping.io/v1/measurements/${encodeURIComponent(gpCreate.data.id)}`,
+          { timeoutMs: 5500, maxRetries: 0, signal },
+        );
+        const first = gpPoll.data?.results?.[0]?.result;
+        if (gpPoll.ok && gpPoll.data?.status === 'finished' && first?.rawHeaders) {
+          const parsed = parseHttpHeadersForTechnologies(first.rawHeaders);
+          return {
+            rawHeaders: first.rawHeaders.slice(0, 4000),
+            source: 'Globalping HTTP Probe',
+            fetchedAt,
+            statusLine:
+              typeof first.statusCode === 'number'
+                ? `HTTP ${first.statusCode} ${first.statusCodeName ?? ''}`.trim()
+                : undefined,
+            missingSecurityHeaders: parsed.missingSecurityHeaders,
+          };
+        }
       }
     }
+    return null;
+  };
+
+  if (preferGlobalping) {
+    const gp = await tryGlobalping();
+    if (gp) return gp;
+    const ht = await tryHackerTarget();
+    if (ht) return ht;
+  } else {
+    const ht = await tryHackerTarget();
+    if (ht) return ht;
+    const gp = await tryGlobalping();
+    if (gp) return gp;
   }
 
   return {
@@ -380,7 +401,7 @@ export async function fetchLiveHttpHeaders(
     source: 'HackerTarget / Globalping',
     fetchedAt,
     missingSecurityHeaders: [],
-    error: htRes.error ?? 'Could not fetch live HTTP headers for this target.',
+    error: 'Could not fetch live HTTP headers for this target.',
   };
 }
 
@@ -398,39 +419,78 @@ interface NvdApiV2Response {
   }>;
 }
 
+function cpe22To23(cpe22: string): string | null {
+  if (!cpe22.startsWith('cpe:/')) return null;
+  const parts = cpe22.slice(5).split(':');
+  const part = parts[0] || 'a';
+  const vendor = parts[1] || '*';
+  const product = parts[2] || '*';
+  const version = parts[3] || '*';
+  return `cpe:2.3:${part}:${vendor}:${product}:${version}:*:*:*:*:*:*:*`;
+}
+
+function mapNvdItems(
+  data: NvdApiV2Response | null,
+): Array<{ cve: string; cvss?: number; summary?: string }> {
+  if (!data || !Array.isArray(data.vulnerabilities)) return [];
+  return data.vulnerabilities
+    .map((v) => {
+      const cve = v.cve?.id ?? '';
+      const score =
+        v.cve?.metrics?.cvssMetricV31?.[0]?.cvssData?.baseScore ??
+        v.cve?.metrics?.cvssMetricV30?.[0]?.cvssData?.baseScore ??
+        v.cve?.metrics?.cvssMetricV2?.[0]?.cvssData?.baseScore;
+      const desc =
+        v.cve?.descriptions?.find((d) => d.lang === 'en')?.value ?? v.cve?.descriptions?.[0]?.value;
+      return {
+        cve,
+        cvss: typeof score === 'number' ? score : undefined,
+        summary: desc?.slice(0, 180),
+      };
+    })
+    .filter((x) => /^CVE-\d{4}-\d+$/i.test(x.cve));
+}
+
 export async function queryNvdOrCirclProductCves(
   vendor: string,
   product: string,
   version?: string,
   signal?: AbortSignal,
+  cpe22?: string,
 ): Promise<Array<{ cve: string; cvss?: number; summary?: string }>> {
+  const cpe23 = cpe22 ? cpe22To23(cpe22) : null;
+  if (cpe23) {
+    const cpeRes = await fetchJsonWithGuard<NvdApiV2Response>(
+      `https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=${encodeURIComponent(cpe23)}&resultsPerPage=5`,
+      { timeoutMs: 7000, maxRetries: 0, signal },
+    );
+    const mappedCpe = mapNvdItems(cpeRes.data);
+    if (mappedCpe.length > 0) return mappedCpe.slice(0, 5);
+  }
+
+  const cleanVendor = vendor.replace(/_/g, ' ').trim();
   const cleanProduct = product.replace(/_/g, ' ').trim();
-  const keyword = [cleanProduct, version].filter(Boolean).join(' ').trim();
+  const keywordParts = [
+    cleanVendor && cleanVendor !== 'f5' && cleanVendor.toLowerCase() !== cleanProduct.toLowerCase()
+      ? cleanVendor
+      : '',
+    cleanProduct,
+    version ?? '',
+  ].filter(Boolean);
+  const keyword = keywordParts.join(' ').trim();
+
   if (keyword) {
     const nvdRes = await fetchJsonWithGuard<NvdApiV2Response>(
       `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(keyword)}&resultsPerPage=5`,
       { timeoutMs: 7000, maxRetries: 0, signal },
     );
-    if (nvdRes.ok && Array.isArray(nvdRes.data?.vulnerabilities)) {
-      const mapped = nvdRes.data.vulnerabilities
-        .map((v) => {
-          const cve = v.cve?.id ?? '';
-          const score =
-            v.cve?.metrics?.cvssMetricV31?.[0]?.cvssData?.baseScore ??
-            v.cve?.metrics?.cvssMetricV30?.[0]?.cvssData?.baseScore ??
-            v.cve?.metrics?.cvssMetricV2?.[0]?.cvssData?.baseScore;
-          const desc =
-            v.cve?.descriptions?.find((d) => d.lang === 'en')?.value ??
-            v.cve?.descriptions?.[0]?.value;
-          return {
-            cve,
-            cvss: typeof score === 'number' ? score : undefined,
-            summary: desc?.slice(0, 180),
-          };
-        })
-        .filter((x) => /^CVE-\d{4}-\d+$/i.test(x.cve));
-      if (mapped.length > 0) return mapped.slice(0, 5);
-    }
+    const mapped = mapNvdItems(nvdRes.data).filter(
+      (item) =>
+        !item.summary ||
+        item.summary.toLowerCase().includes(cleanProduct.toLowerCase()) ||
+        (cleanVendor.length > 2 && item.summary.toLowerCase().includes(cleanVendor.toLowerCase())),
+    );
+    if (mapped.length > 0) return mapped.slice(0, 5);
   }
 
   return queryCirclVendorProductCves(vendor, product, signal).catch(() => []);
@@ -455,36 +515,40 @@ export async function queryXposedOrNotEmails(
     ]),
   ).slice(0, 4);
 
-  const settled = await Promise.allSettled(
-    candidates.map(async (email): Promise<EmailBreachExposure> => {
-      const res = await fetchJsonWithGuard<XposedOrNotCheckResponse>(
-        `https://api.xposedornot.com/v1/check-email/${encodeURIComponent(email)}`,
-        { timeoutMs: 5500, maxRetries: 0, signal },
-      );
-      if (!res.ok || !res.data) {
-        return {
-          email,
-          exposed: false,
-          breaches: [],
-          source: 'XposedOrNot Public API',
-          error: res.error ?? 'Check unavailable',
-        };
-      }
-      const breachesFlat = Array.isArray(res.data.breaches)
-        ? res.data.breaches.flat().filter((b): b is string => typeof b === 'string' && b.length > 0)
-        : [];
-      return {
+  const results: EmailBreachExposure[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (signal?.aborted) break;
+    if (i > 0) {
+      await cancellableDelay(450, signal).catch(() => undefined);
+      if (signal?.aborted) break;
+    }
+    const email = candidates[i];
+    if (!email) continue;
+    const res = await fetchJsonWithGuard<XposedOrNotCheckResponse>(
+      `https://api.xposedornot.com/v1/check-email/${encodeURIComponent(email)}`,
+      { timeoutMs: 5500, maxRetries: 0, signal },
+    );
+    if (!res.ok || !res.data) {
+      results.push({
         email,
-        exposed: breachesFlat.length > 0,
-        breaches: Array.from(new Set(breachesFlat)),
+        exposed: false,
+        breaches: [],
         source: 'XposedOrNot Public API',
-      };
-    }),
-  );
-
-  return settled
-    .filter((s): s is PromiseFulfilledResult<EmailBreachExposure> => s.status === 'fulfilled')
-    .map((s) => s.value);
+        error: res.error ?? 'Check unavailable',
+      });
+      continue;
+    }
+    const breachesFlat = Array.isArray(res.data.breaches)
+      ? res.data.breaches.flat().filter((b): b is string => typeof b === 'string' && b.length > 0)
+      : [];
+    results.push({
+      email,
+      exposed: breachesFlat.length > 0,
+      breaches: Array.from(new Set(breachesFlat)),
+      source: 'XposedOrNot Public API',
+    });
+  }
+  return results;
 }
 
 interface GitHubRepoSearchResponse {
@@ -521,4 +585,294 @@ export async function queryGitHubPublicMentions(
       stars: typeof i.stargazers_count === 'number' ? i.stargazers_count : 0,
       updatedAt: i.updated_at ?? '',
     }));
+}
+
+interface InternetDbQuickResponse {
+  cpes?: string[];
+  vulns?: string[];
+}
+
+function hydrateEntryFromIpIntel(
+  entry: HostTechCveEntry,
+  ipDataList: Array<{ ip: string; cpes: string[]; cves: string[] }>,
+  cveEnrichments: DomainScopeAnalysis['cveEnrichments'],
+): HostTechCveEntry {
+  const techs = [...entry.technologies];
+  const cves = [...entry.cves];
+  const seenTech = new Set(techs.map((t) => `${t.name}:${t.version ?? ''}`.toLowerCase()));
+  const seenCve = new Set(cves.map((c) => c.cve));
+
+  for (const ipInfo of ipDataList) {
+    for (const cpe of ipInfo.cpes) {
+      const parts = cpe.split(':');
+      const vendor = parts[3];
+      const product = parts[4];
+      const version = parts[5] && parts[5] !== '*' ? parts[5] : undefined;
+      if (!product) continue;
+      const label = vendor && vendor !== product ? `${vendor} ${product}` : product;
+      const k = `${label}:${version ?? ''}`.toLowerCase();
+      if (!seenTech.has(k)) {
+        seenTech.add(k);
+        techs.push({
+          name: label,
+          version,
+          category: 'Software / CPE',
+          evidence: `Passive CPE on ${ipInfo.ip}: ${cpe}`,
+          source: 'Shodan InternetDB',
+          vendor,
+          product,
+        });
+      }
+    }
+    for (const cve of ipInfo.cves) {
+      if (!seenCve.has(cve)) {
+        seenCve.add(cve);
+        const enr = cveEnrichments[cve];
+        cves.push({
+          cve,
+          cvss: enr?.cvss,
+          summary: enr?.summary,
+          product: `Host IP ${ipInfo.ip}`,
+          source: 'Shodan InternetDB',
+        });
+      }
+    }
+  }
+
+  return {
+    ...entry,
+    technologies: techs,
+    cves,
+  };
+}
+
+/**
+ * Builds the unified matrix of Root Domain + ALL Subdomains + Related SAN & Co-Hosted Domains
+ * so every related asset can be inspected for technologies, programming languages, and CVEs.
+ */
+export function buildInitialHostTechMatrix(analysis: DomainScopeAnalysis): HostTechCveEntry[] {
+  const root = analysis.target.normalized.toLowerCase();
+  const apex = (analysis.target.apexDomain ?? root).toLowerCase();
+  const ipItems = analysis.ips.value ?? [];
+  const ipMap = new Map<string, IpIntelligenceData>(ipItems.map((i) => [i.ip, i]));
+  const rows = new Map<string, HostTechCveEntry>();
+
+  const upsertHost = (host: string, relation: HostTechCveEntry['relation'], ips: string[]) => {
+    const cleanHost = host.trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
+    if (!cleanHost || rows.has(cleanHost)) return;
+    const matchedIpObjs = ips
+      .map((ip) => ipMap.get(ip))
+      .filter((x): x is IpIntelligenceData => Boolean(x))
+      .map((x) => ({ ip: x.ip, cpes: x.cpes, cves: x.cves }));
+
+    let base: HostTechCveEntry = {
+      host: cleanHost,
+      relation,
+      resolvedIps: Array.from(new Set(ips)),
+      status: matchedIpObjs.length > 0 ? 'scanned' : 'idle',
+      languages: [],
+      technologies: [],
+      cves: [],
+      missingSecurityHeaders: [],
+    };
+    if (matchedIpObjs.length > 0) {
+      base = hydrateEntryFromIpIntel(base, matchedIpObjs, analysis.cveEnrichments);
+    }
+    rows.set(cleanHost, base);
+  };
+
+  // 1. Root target (hydrate with liveHttpHeaders + initial technologies when present)
+  upsertHost(
+    root,
+    'Root Target',
+    ipItems.map((i) => i.ip),
+  );
+  const rootRow = rows.get(root);
+  if (rootRow) {
+    if (analysis.liveHttpHeaders?.rawHeaders) {
+      rootRow.headerSource = analysis.liveHttpHeaders.source;
+      rootRow.statusLine = analysis.liveHttpHeaders.statusLine;
+      rootRow.missingSecurityHeaders = analysis.liveHttpHeaders.missingSecurityHeaders;
+      rootRow.status = 'scanned';
+    }
+    const langs = analysis.technologies
+      .filter((t) => t.category === 'Programming Language')
+      .map((t) => (t.version ? `${t.name} ${t.version}` : t.name));
+    rootRow.languages = Array.from(new Set([...rootRow.languages, ...langs]));
+    for (const t of analysis.technologies) {
+      if (
+        !rootRow.technologies.some(
+          (x) =>
+            x.name.toLowerCase() === t.name.toLowerCase() &&
+            (x.version ?? '') === (t.version ?? ''),
+        )
+      ) {
+        rootRow.technologies.push({
+          name: t.name,
+          version: t.version,
+          category: t.category,
+          evidence: t.evidence,
+          source: t.source,
+        });
+      }
+      for (const c of t.associatedCves ?? []) {
+        if (!rootRow.cves.some((x) => x.cve === c.cve)) {
+          rootRow.cves.push({
+            cve: c.cve,
+            cvss: c.cvss,
+            summary: c.summary,
+            product: t.name,
+            source: 'NVD / CIRCL / Shodan',
+          });
+        }
+      }
+    }
+  }
+
+  // 2. All discovered subdomains (resolving first)
+  const sortedSubs = [...(analysis.subdomains.value ?? [])].sort((a, b) => {
+    const ar = a.resolves === true ? 0 : 1;
+    const br = b.resolves === true ? 0 : 1;
+    return ar - br;
+  });
+  for (const sub of sortedSubs) {
+    upsertHost(sub.hostname, 'Subdomain', sub.resolvedIps);
+  }
+
+  // 3. Related apex domains observed as SAN entries in certificates
+  for (const cert of analysis.certificates.value ?? []) {
+    for (const san of cert.dnsNames) {
+      const cleanSan = san.replace(/^\*\./, '').toLowerCase();
+      const sanApex = getDomain(cleanSan)?.toLowerCase() ?? cleanSan;
+      if (sanApex && sanApex !== apex && !rows.has(sanApex)) {
+        upsertHost(sanApex, 'Related SAN Domain', []);
+      }
+    }
+  }
+
+  // 4. Related co-hosted domains observed on target IPs
+  for (const ip of ipItems) {
+    for (const co of ip.coHostedDomains.slice(0, 15)) {
+      const coDom = co.domain.trim().toLowerCase();
+      if (coDom !== root && coDom !== apex) {
+        upsertHost(coDom, 'Co-Hosted Domain', [ip.ip]);
+      }
+    }
+  }
+
+  return Array.from(rows.values());
+}
+
+export async function scanHostTechLanguageAndCves(
+  entry: HostTechCveEntry,
+  ipIntelCache: Map<string, { cpes: string[]; cves: string[] }>,
+  productCveCache: Map<string, Array<{ cve: string; cvss?: number; summary?: string }>>,
+  signal?: AbortSignal,
+): Promise<HostTechCveEntry> {
+  let updated: HostTechCveEntry = {
+    ...entry,
+    status: 'scanning',
+    error: undefined,
+  };
+
+  // Step 1: Ensure every resolved IP on this host has Shodan InternetDB CPE/CVE enrichment
+  const ipPayloads: Array<{ ip: string; cpes: string[]; cves: string[] }> = [];
+  for (const ip of entry.resolvedIps.slice(0, 2)) {
+    let cached = ipIntelCache.get(ip);
+    if (!cached) {
+      const idb = await fetchJsonWithGuard<InternetDbQuickResponse>(
+        `https://internetdb.shodan.io/${encodeURIComponent(ip)}`,
+        { timeoutMs: 5000, maxRetries: 0, signal },
+      );
+      if (idb.ok && idb.data) {
+        cached = {
+          cpes: Array.isArray(idb.data.cpes) ? idb.data.cpes : [],
+          cves: Array.isArray(idb.data.vulns) ? idb.data.vulns : [],
+        };
+        ipIntelCache.set(ip, cached);
+      }
+    }
+    if (cached) {
+      ipPayloads.push({ ip, cpes: cached.cpes, cves: cached.cves });
+    }
+  }
+  if (ipPayloads.length > 0) {
+    updated = hydrateEntryFromIpIntel(updated, ipPayloads, {});
+  }
+
+  // Step 2: Fetch live HTTP headers (Globalping first for high-quota batch scanning -> HackerTarget fallback)
+  const headers = await fetchLiveHttpHeaders(entry.host, signal, true);
+  if (headers.rawHeaders) {
+    updated.headerSource = headers.source;
+    updated.statusLine = headers.statusLine;
+    updated.missingSecurityHeaders = headers.missingSecurityHeaders;
+
+    const parsed = parseHttpHeadersForTechnologies(headers.rawHeaders);
+    const techs = [...updated.technologies];
+    const langs = new Set(updated.languages);
+    const cves = [...updated.cves];
+
+    for (const f of parsed.findings) {
+      if (f.category === 'Programming Language') {
+        langs.add(f.version ? `${f.name} ${f.version}` : f.name);
+      }
+      if (
+        !techs.some(
+          (t) =>
+            t.name.toLowerCase() === f.name.toLowerCase() &&
+            (t.version ?? '') === (f.version ?? ''),
+        )
+      ) {
+        techs.push({
+          name: f.name,
+          version: f.version,
+          category: f.category,
+          evidence: f.headerEvidence,
+          source: headers.source,
+          vendor: f.vendor,
+          product: f.product,
+        });
+      }
+    }
+
+    // Step 3: Deduplicated NVD / CIRCL CVE correlation for detected stack on this host (max 2 unique products per host)
+    const cveLookups = parsed.findings.filter((f) => Boolean(f.product)).slice(0, 2);
+
+    for (const prod of cveLookups) {
+      if (signal?.aborted) break;
+      const cacheKey = `${prod.vendor}:${prod.product}:${prod.version ?? ''}`.toLowerCase();
+      let matchedCves = productCveCache.get(cacheKey);
+      if (!matchedCves) {
+        matchedCves = await queryNvdOrCirclProductCves(
+          prod.vendor,
+          prod.product,
+          prod.version,
+          signal,
+        ).catch(() => []);
+        productCveCache.set(cacheKey, matchedCves);
+      }
+      for (const c of matchedCves) {
+        if (!cves.some((x) => x.cve === c.cve)) {
+          cves.push({
+            cve: c.cve,
+            cvss: c.cvss,
+            summary: c.summary,
+            product: prod.version ? `${prod.name} ${prod.version}` : prod.name,
+            source: 'NIST NVD / CIRCL',
+          });
+        }
+      }
+    }
+
+    updated.languages = Array.from(langs);
+    updated.technologies = techs;
+    updated.cves = cves;
+    updated.status = 'scanned';
+  } else {
+    updated.status =
+      updated.technologies.length > 0 || updated.cves.length > 0 ? 'scanned' : 'error';
+    updated.error = headers.error;
+  }
+
+  return updated;
 }

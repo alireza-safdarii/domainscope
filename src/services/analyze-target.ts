@@ -21,11 +21,13 @@ import { queryCertificateTransparency } from '@/providers/crt-sh';
 import { queryAllDomainDns } from '@/providers/google-dns';
 import { queryIpBundle } from '@/providers/ip-asn';
 import {
+  buildInitialHostTechMatrix,
   fetchLiveHttpHeaders,
   queryGitHubPublicMentions,
   queryNvdOrCirclProductCves,
   queryXposedOrNotEmails,
   runDistributedNetworkCheck,
+  scanHostTechLanguageAndCves,
 } from '@/providers/live-recon';
 import { queryMdnObservatory } from '@/providers/observatory';
 import { queryRdapDomain } from '@/providers/rdap';
@@ -45,6 +47,7 @@ import type {
   EmailBreachExposure,
   GitHubRepoMention,
   HistoricalEvent,
+  HostTechCveEntry,
   LiveHttpHeaderSnapshot,
   ModuleLoadStatus,
   ObservatoryData,
@@ -175,6 +178,7 @@ export async function runDomainScopeAnalysis(
   let distributedChecks: DistributedCheckReport | null = null;
   let emailExposures: EmailBreachExposure[] = [];
   let publicMentions: GitHubRepoMention[] = [];
+  let hostTechMatrix: HostTechCveEntry[] = [];
 
   const emitSnapshot = (extra: Partial<DomainScopeAnalysis> = {}): FullAnalysisBundle => {
     const bundle: FullAnalysisBundle = {
@@ -215,6 +219,7 @@ export async function runDomainScopeAnalysis(
         distributedChecks,
         emailExposures,
         publicMentions,
+        hostTechMatrix,
         graph: extra.graph ?? { nodes: [], edges: [] },
         unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
         sourcesUsed: extra.sourcesUsed ?? [],
@@ -471,9 +476,13 @@ export async function runDomainScopeAnalysis(
           epssScore: cveEnrichments[cve]?.epssScore,
         }));
       } else if (vendor && product) {
-        const nvdMatches = await queryNvdOrCirclProductCves(vendor, product, version, signal).catch(
-          () => [],
-        );
+        const nvdMatches = await queryNvdOrCirclProductCves(
+          vendor,
+          product,
+          version,
+          signal,
+          tech.cpe,
+        ).catch(() => []);
         if (nvdMatches.length > 0) {
           tech.associatedCves = nvdMatches;
         }
@@ -735,6 +744,60 @@ export async function runDomainScopeAnalysis(
       dns: dnsResult,
     },
     previousSnap,
+  );
+
+  // Build unified multi-host matrix (Root + ALL Subdomains + Related SAN & Co-Hosted Domains)
+  const interimAnalysisForMatrix: DomainScopeAnalysis = {
+    target,
+    analyzedAt,
+    healthIndicators,
+    dns: dnsResult,
+    rdap: rdapResult,
+    certificates: certResult,
+    subdomains: subdomainResult,
+    ips: ipBundleResult,
+    observatory: obsResult,
+    threats: repProviderResult,
+    breaches: breachResult,
+    technologies,
+    externalRelationships: relationships,
+    historical: historicalProviderResult,
+    exposure: {
+      openServices: [],
+      danglingSubdomains,
+      securityPostureWarnings,
+      unavailableChecks: [],
+      originExposureClues,
+    },
+    typosquats,
+    dnsAudit,
+    pqcReadiness,
+    trancoRank,
+    cveEnrichments,
+    scanDiff,
+    liveHttpHeaders,
+    distributedChecks,
+    emailExposures,
+    publicMentions,
+    graph,
+    unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
+    sourcesUsed,
+  };
+  hostTechMatrix = buildInitialHostTechMatrix(interimAnalysisForMatrix);
+
+  // Auto-inspect live headers & CVEs for up to 2 top resolving subdomains on initial load
+  const autoIpCache = new Map(ipItems.map((i) => [i.ip, { cpes: i.cpes, cves: i.cves }]));
+  const autoCveCache = new Map<string, Array<{ cve: string; cvss?: number; summary?: string }>>();
+  const prioritySubIndices = hostTechMatrix
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry }) => entry.relation === 'Subdomain' && entry.resolvedIps.length > 0)
+    .slice(0, 2);
+
+  await Promise.allSettled(
+    prioritySubIndices.map(async ({ entry, idx }) => {
+      const updated = await scanHostTechLanguageAndCves(entry, autoIpCache, autoCveCache, signal);
+      hostTechMatrix[idx] = updated;
+    }),
   );
 
   const finalBundle = emitSnapshot({
