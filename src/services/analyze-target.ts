@@ -380,7 +380,7 @@ export async function runDomainScopeAnalysis(
   }
 
   const routingHistory: HistoricalEvent[] =
-    ipOutcome.status === 'fulfilled' ? ipOutcome.value.routingHistory : [];
+    ipOutcome.status === 'fulfilled' ? [...ipOutcome.value.routingHistory] : [];
   const repValue = repOutcome.status === 'fulfilled' ? repOutcome.value : null;
   const resolvedEmail = emailOutcome.status === 'fulfilled' ? emailOutcome.value : null;
   const resolvedDnsAudit = dnsAuditOutcome.status === 'fulfilled' ? dnsAuditOutcome.value : null;
@@ -416,8 +416,68 @@ export async function runDomainScopeAnalysis(
   }
 
   const certs = certResult.value ?? [];
-  const ipItems = ipBundleResult.value ?? [];
   const subItems = subdomainResult.value ?? [];
+
+  // Map every resolved IP -> list of hostnames (root + subdomains) and enrich all extra subdomain IPs
+  const ipOwnersMap = new Map<string, Set<string>>();
+  for (const rIp of resolvedIps) {
+    const set = ipOwnersMap.get(rIp) ?? new Set<string>();
+    set.add(target.normalized);
+    ipOwnersMap.set(rIp, set);
+  }
+  for (const sub of subItems) {
+    for (const sIp of sub.resolvedIps) {
+      if (parseIpv4Bytes(sIp) === null && parseIpv6Groups(sIp) === null) continue;
+      const set = ipOwnersMap.get(sIp) ?? new Set<string>();
+      set.add(sub.hostname);
+      ipOwnersMap.set(sIp, set);
+    }
+  }
+
+  const rootIpSet = new Set(resolvedIps);
+  const extraSubdomainIps = Array.from(ipOwnersMap.keys()).filter((ip) => !rootIpSet.has(ip));
+  let mergedIpItems = [...(ipBundleResult.value ?? [])];
+
+  if (extraSubdomainIps.length > 0) {
+    const subIpBundle = await queryIpBundle(extraSubdomainIps, signal, {
+      maxIps: 15,
+      reverseIpLimit: 2,
+    }).catch(() => null);
+    if (subIpBundle) {
+      const existingIpSet = new Set(mergedIpItems.map((i) => i.ip));
+      for (const item of subIpBundle.result.value ?? []) {
+        if (!existingIpSet.has(item.ip)) {
+          mergedIpItems.push(item);
+          existingIpSet.add(item.ip);
+        }
+      }
+      routingHistory.push(...subIpBundle.routingHistory);
+      const mergedTick = mergedIpItems.length > 0 ? 'success' : statuses.ip;
+      statuses.ip = mergedTick;
+      statuses.asn = mergedTick;
+      ipBundleResult = {
+        ...ipBundleResult,
+        value: mergedIpItems,
+        status: mergedIpItems.length > 0 ? 'ok' : ipBundleResult.status,
+        error: mergedIpItems.length > 0 ? undefined : ipBundleResult.error,
+        evidence: [
+          ...ipBundleResult.evidence,
+          `Enriched ${subIpBundle.result.value?.length ?? 0} additional unique IP(s) resolved from discovered subdomains.`,
+        ],
+      };
+      emitSnapshot();
+    }
+  }
+
+  mergedIpItems = mergedIpItems.map((item) => ({
+    ...item,
+    discoveredVia: Array.from(ipOwnersMap.get(item.ip) ?? []),
+  }));
+  ipBundleResult = {
+    ...ipBundleResult,
+    value: mergedIpItems,
+  };
+  const ipItems = mergedIpItems;
 
   const { technologies, relationships } = detectTechnologiesAndRelationships({
     dns: dnsResult.value,

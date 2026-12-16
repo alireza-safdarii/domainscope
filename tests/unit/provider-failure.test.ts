@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryCertificateTransparency } from '@/providers/crt-sh';
 import { clearDohCache, queryAllDomainDns } from '@/providers/google-dns';
+import { queryIpBundle } from '@/providers/ip-asn';
 import { queryMdnObservatory } from '@/providers/observatory';
 import { queryRdapDomain } from '@/providers/rdap';
+import { runDomainScopeAnalysis } from '@/services/analyze-target';
 
 function requestUrlToString(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -226,4 +228,108 @@ describe('Provider Resilience & Error Handling', () => {
     expect(irRes.status).toBe('unavailable');
     expect(irRes.error).toContain('.ir registry does not publish a public RDAP server');
   });
+
+  it('respects maxIps and reverseIpLimit options in queryIpBundle and merges subdomain IPs in analysis', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrlToString(input);
+      if (url.includes('dns.google') || url.includes('cloudflare-dns.com')) {
+        if (url.includes('name=ds-wc-probe')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ Status: 3, Answer: [] }), { status: 200 }),
+          );
+        }
+        if (url.includes('name=chat.acme.example')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                Status: 0,
+                Answer: [{ name: 'chat.acme.example.', type: 1, TTL: 300, data: '188.136.155.34' }],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.includes('name=acme.example') && /[?&]type=(?:A|1)(?:&|$)/.test(url)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                Status: 0,
+                Answer: [{ name: 'acme.example.', type: 1, TTL: 300, data: '185.79.158.45' }],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ Status: 0, Answer: [] }), { status: 200 }),
+        );
+      }
+      if (url.includes('certspotter.com')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                id: 'c1',
+                dns_names: ['acme.example', 'chat.acme.example'],
+                not_before: '2026-01-01T00:00:00Z',
+                not_after: '2026-12-31T00:00:00Z',
+                issuer: { friendly_name: "Let's Encrypt" },
+              },
+            ]),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes('network-info')) {
+        const asn = url.includes('188.136.155.34') ? '49666' : '58224';
+        const prefix = url.includes('188.136.155.34') ? '188.136.155.0/24' : '185.79.158.0/24';
+        return Promise.resolve(
+          new Response(JSON.stringify({ data: { asns: [asn], prefix } }), { status: 200 }),
+        );
+      }
+      if (url.includes('internetdb.shodan.io/188.136.155.34')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ports: [443],
+              cpes: ['cpe:/a:openresty:openresty:1.21.4'],
+              vulns: ['CVE-2024-33452'],
+              tags: [],
+              hostnames: ['chat.acme.example'],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes('get.geojs.io')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ country: 'Iran', city: 'Tehran' }), { status: 200 }),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const bundle = await queryIpBundle(
+      ['1.1.1.1', '2.2.2.2', '3.3.3.3', '4.4.4.4', '5.5.5.5', '6.6.6.6', '7.7.7.7'],
+      undefined,
+      { maxIps: 7, reverseIpLimit: 2 },
+    );
+    expect(bundle.result.value).toHaveLength(7);
+
+    const full = await runDomainScopeAnalysis({
+      raw: 'acme.example',
+      normalized: 'acme.example',
+      kind: 'domain',
+      apexDomain: 'acme.example',
+    });
+
+    const ips = full.analysis.ips.value ?? [];
+    expect(ips.some((i) => i.ip === '185.79.158.45')).toBe(true);
+    expect(ips.some((i) => i.ip === '188.136.155.34')).toBe(true);
+    const subIp = ips.find((i) => i.ip === '188.136.155.34');
+    expect(subIp?.discoveredVia).toContain('chat.acme.example');
+    expect(full.analysis.exposure.openServices.some((s) => s.ip === '188.136.155.34')).toBe(true);
+  }, 15_000);
 });

@@ -594,9 +594,12 @@ export async function querySingleIpIntelligence(
 export async function queryIpBundle(
   ips: string[],
   signal?: AbortSignal,
+  options: { maxIps?: number; reverseIpLimit?: number } = {},
 ): Promise<{ result: ProviderResult<IpIntelligenceData[]>; routingHistory: HistoricalEvent[] }> {
   const timestamp = new Date().toISOString();
-  const uniqueIps = Array.from(new Set(ips)).slice(0, 6);
+  const maxIps = options.maxIps ?? 15;
+  const reverseIpLimit = options.reverseIpLimit ?? 3;
+  const uniqueIps = Array.from(new Set(ips)).slice(0, maxIps);
 
   if (uniqueIps.length === 0) {
     return {
@@ -615,7 +618,7 @@ export async function queryIpBundle(
   }
 
   const settled = await Promise.allSettled(
-    uniqueIps.map((ip, idx) => querySingleIpIntelligence(ip, signal, idx < 3)),
+    uniqueIps.map((ip, idx) => querySingleIpIntelligence(ip, signal, idx < reverseIpLimit)),
   );
 
   const items: IpIntelligenceData[] = [];

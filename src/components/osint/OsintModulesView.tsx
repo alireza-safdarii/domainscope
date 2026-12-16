@@ -558,7 +558,9 @@ export function IpAndAsnSection({
     <Card>
       <CardHeader>
         <CardTitle>
-          {mode === 'ip' ? 'IP Intelligence' : 'ASN & BGP Network Intelligence'}
+          {mode === 'ip'
+            ? `IP Intelligence (${ips.length} unique IP${ips.length === 1 ? '' : 's'})`
+            : `ASN & BGP Network Intelligence (${ips.length} unique IP${ips.length === 1 ? '' : 's'})`}
         </CardTitle>
         <CardDescription>Source: {analysis.ips.source}</CardDescription>
       </CardHeader>
@@ -596,6 +598,20 @@ export function IpAndAsnSection({
                   )}
                 </div>
               </div>
+              {ip.discoveredVia && ip.discoveredVia.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <span className="font-medium text-foreground">Resolved For:</span>
+                  {ip.discoveredVia.slice(0, 6).map((host) => (
+                    <span
+                      key={host}
+                      className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-foreground"
+                    >
+                      {host}
+                    </span>
+                  ))}
+                  {ip.discoveredVia.length > 6 && <span>+{ip.discoveredVia.length - 6} more</span>}
+                </div>
+              )}
 
               {mode === 'ip' ? (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs text-muted-foreground">

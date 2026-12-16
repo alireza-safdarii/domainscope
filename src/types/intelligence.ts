@@ -147,6 +147,7 @@ export interface IpIntelligenceData {
     inetnum?: string;
     mntBy?: string[];
   };
+  discoveredVia?: string[];
   sources: string[];
 }
 
