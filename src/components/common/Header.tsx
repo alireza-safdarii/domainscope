@@ -4,7 +4,8 @@ import { Link, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { applyTheme, getSavedTheme } from '@/utils/theme';
 
-const GITHUB_URL = import.meta.env.VITE_GITHUB_URL || 'https://github.com/';
+const GITHUB_URL =
+  import.meta.env.VITE_GITHUB_URL || 'https://github.com/alireza-safdarii/domainscope';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
