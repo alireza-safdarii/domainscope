@@ -11,7 +11,6 @@ import { analyzePassiveSubdomains, type SubdomainBundle } from '@/modules/osint/
 import { analyzeTyposquats } from '@/modules/osint/typosquat-analysis';
 import {
   enrichCvesWithEpssAndCircl,
-  queryCirclVendorProductCves,
   queryHackerTargetHostSearch,
   queryHibpBreachesCatalog,
   queryTrancoRank,
@@ -21,18 +20,32 @@ import {
 import { queryCertificateTransparency } from '@/providers/crt-sh';
 import { queryAllDomainDns } from '@/providers/google-dns';
 import { queryIpBundle } from '@/providers/ip-asn';
+import {
+  fetchLiveHttpHeaders,
+  queryGitHubPublicMentions,
+  queryNvdOrCirclProductCves,
+  queryXposedOrNotEmails,
+  runDistributedNetworkCheck,
+} from '@/providers/live-recon';
 import { queryMdnObservatory } from '@/providers/observatory';
 import { queryRdapDomain } from '@/providers/rdap';
 import { queryThreatAndReputation } from '@/providers/reputation';
-import { detectTechnologiesAndRelationships } from '@/providers/technology';
+import {
+  detectTechnologiesAndRelationships,
+  parseHttpHeadersForTechnologies,
+} from '@/providers/technology';
 import type {
   BreachFinding,
   CertTransparencyEntry,
   CveEnrichmentInfo,
+  DistributedCheckReport,
   DnsAuditResult,
   DnsQueryBundle,
   DomainScopeAnalysis,
+  EmailBreachExposure,
+  GitHubRepoMention,
   HistoricalEvent,
+  LiveHttpHeaderSnapshot,
   ModuleLoadStatus,
   ObservatoryData,
   ProviderResult,
@@ -158,6 +171,10 @@ export async function runDomainScopeAnalysis(
   let trancoRank: TrancoRankInfo | null = null;
   let wildcardDetected: boolean | null = null;
   let cveEnrichments: Record<string, CveEnrichmentInfo> = {};
+  let liveHttpHeaders: LiveHttpHeaderSnapshot | null = null;
+  let distributedChecks: DistributedCheckReport | null = null;
+  let emailExposures: EmailBreachExposure[] = [];
+  let publicMentions: GitHubRepoMention[] = [];
 
   const emitSnapshot = (extra: Partial<DomainScopeAnalysis> = {}): FullAnalysisBundle => {
     const bundle: FullAnalysisBundle = {
@@ -194,6 +211,10 @@ export async function runDomainScopeAnalysis(
         trancoRank,
         cveEnrichments,
         scanDiff: extra.scanDiff ?? null,
+        liveHttpHeaders,
+        distributedChecks,
+        emailExposures,
+        publicMentions,
         graph: extra.graph ?? { nodes: [], edges: [] },
         unavailableProviders: UNAVAILABLE_PROVIDER_DISCLOSURES,
         sourcesUsed: extra.sourcesUsed ?? [],
@@ -254,7 +275,7 @@ export async function runDomainScopeAnalysis(
 
   const dohAvailable = target.kind !== 'domain' || dnsResult.status !== 'error';
 
-  // Stage 2: Enriched IP/ASN, Threat, Email, DNS Audit, Lookalikes, Tranco, Wayback
+  // Stage 2: Enriched IP/ASN, Threat, Email, DNS Audit, Lookalikes, Tranco, Wayback + Live CORS OSINT
   const [
     ipOutcome,
     repOutcome,
@@ -263,6 +284,9 @@ export async function runDomainScopeAnalysis(
     typosquatOutcome,
     trancoOutcome,
     waybackOutcome,
+    headersOutcome,
+    distOutcome,
+    ghOutcome,
   ] = await Promise.allSettled([
     queryIpBundle(resolvedIps, signal).then((bundle) => {
       ipBundleResult = bundle.result;
@@ -317,7 +341,38 @@ export async function runDomainScopeAnalysis(
     target.kind === 'domain'
       ? queryWaybackSnapshot(target.normalized, signal)
       : Promise.resolve(null),
+    fetchLiveHttpHeaders(target.normalized, signal),
+    runDistributedNetworkCheck(
+      target.normalized,
+      target.kind === 'domain' ? 'http' : 'ping',
+      signal,
+    ),
+    queryGitHubPublicMentions(target.normalized, signal),
   ]);
+
+  if (headersOutcome.status === 'fulfilled') {
+    liveHttpHeaders = headersOutcome.value;
+  }
+  if (distOutcome.status === 'fulfilled') {
+    distributedChecks = distOutcome.value;
+  }
+  if (ghOutcome.status === 'fulfilled') {
+    publicMentions = ghOutcome.value;
+  }
+
+  // Automated role/discovered email breach check via XposedOrNot Public API (CORS-open)
+  if (target.kind === 'domain') {
+    const soaEmails = (dnsResult.value?.records.SOA ?? [])
+      .map((r) => {
+        const parts = r.data.trim().split(/\s+/);
+        const rname = parts[1];
+        if (!rname || !rname.includes('.')) return '';
+        const dotIdx = rname.indexOf('.');
+        return `${rname.slice(0, dotIdx)}@${rname.slice(dotIdx + 1).replace(/\.$/, '')}`;
+      })
+      .filter((e) => e.includes('@'));
+    emailExposures = await queryXposedOrNotEmails(apexDomain, soaEmails, signal).catch(() => []);
+  }
 
   const routingHistory: HistoricalEvent[] =
     ipOutcome.status === 'fulfilled' ? ipOutcome.value.routingHistory : [];
@@ -366,17 +421,44 @@ export async function runDomainScopeAnalysis(
     observatory: obsResult.value,
   });
 
-  // Correlate CVEs & EPSS for detected IP CVEs + up to 2 CPE vendor/product pairs via CIRCL CVE API
+  // Merge automatically fetched live HTTP header technologies (HackerTarget / Globalping)
+  const headerTechLookup = new Map<string, { vendor: string; product: string; version?: string }>();
+  if (liveHttpHeaders?.rawHeaders) {
+    const parsedLive = parseHttpHeadersForTechnologies(liveHttpHeaders.rawHeaders);
+    for (const hTech of parsedLive.findings) {
+      headerTechLookup.set(hTech.name, {
+        vendor: hTech.vendor,
+        product: hTech.product,
+        version: hTech.version,
+      });
+      if (!technologies.some((t) => t.name.toLowerCase() === hTech.name.toLowerCase())) {
+        technologies.push({
+          name: hTech.name,
+          version: hTech.version,
+          category: hTech.category,
+          confidence: 'high',
+          evidence: `Live HTTP header (${hTech.headerEvidence})`,
+          source: liveHttpHeaders.source,
+        });
+      }
+    }
+  }
+
+  // Correlate CVEs & EPSS for detected IP CVEs + up to 3 CPE / live-header products via NIST NVD & CIRCL
   const allCves = Array.from(new Set(ipItems.flatMap((i) => i.cves)));
   cveEnrichments =
     allCves.length > 0 ? await enrichCvesWithEpssAndCircl(allCves, signal).catch(() => ({})) : {};
 
-  const cpeTechs = technologies.filter((t) => Boolean(t.cpe)).slice(0, 2);
+  const cveCandidateTechs = technologies
+    .filter((t) => Boolean(t.cpe) || headerTechLookup.has(t.name))
+    .slice(0, 3);
   await Promise.allSettled(
-    cpeTechs.map(async (tech) => {
+    cveCandidateTechs.map(async (tech) => {
       const cpeParts = (tech.cpe ?? '').split(':');
-      const vendor = cpeParts[3];
-      const product = cpeParts[4];
+      const headerMeta = headerTechLookup.get(tech.name);
+      const vendor = cpeParts[3] ?? headerMeta?.vendor;
+      const product = cpeParts[4] ?? headerMeta?.product;
+      const version = tech.version ?? headerMeta?.version;
       const matchedIpCves = ipItems
         .filter((ip) => ip.cpes.includes(tech.cpe ?? ''))
         .flatMap((ip) => ip.cves);
@@ -389,11 +471,11 @@ export async function runDomainScopeAnalysis(
           epssScore: cveEnrichments[cve]?.epssScore,
         }));
       } else if (vendor && product) {
-        const circlMatches = await queryCirclVendorProductCves(vendor, product, signal).catch(
+        const nvdMatches = await queryNvdOrCirclProductCves(vendor, product, version, signal).catch(
           () => [],
         );
-        if (circlMatches.length > 0) {
-          tech.associatedCves = circlMatches;
+        if (nvdMatches.length > 0) {
+          tech.associatedCves = nvdMatches;
         }
       }
     }),
@@ -451,6 +533,20 @@ export async function runDomainScopeAnalysis(
     });
   }
 
+  for (const exp of emailExposures) {
+    if (exp.exposed && exp.breaches.length > 0) {
+      threatsList.push({
+        id: `xposed-${exp.email}`,
+        category: 'pulse',
+        classification: 'confirmed',
+        title: `Email Exposure Observed: ${exp.email}`,
+        description: `XposedOrNot matched ${exp.email} across ${exp.breaches.length} public breach(es): ${exp.breaches.slice(0, 6).join(', ')}.`,
+        source: exp.source,
+        tags: ['breach', 'xposedornot'],
+      });
+    }
+  }
+
   repProviderResult = {
     value: threatsList,
     status:
@@ -490,6 +586,14 @@ export async function runDomainScopeAnalysis(
 
   const danglingSubdomains = subItems.filter((s) => Boolean(s.danglingIndicator));
   const securityPostureWarnings: string[] = [];
+  if (
+    liveHttpHeaders?.missingSecurityHeaders &&
+    liveHttpHeaders.missingSecurityHeaders.length > 0
+  ) {
+    securityPostureWarnings.push(
+      `Live HTTP headers (${liveHttpHeaders.source}) missing recommended security headers: ${liveHttpHeaders.missingSecurityHeaders.join(', ')}.`,
+    );
+  }
   if (obsResult.value && (obsResult.value.testsFailed ?? 0) > 0) {
     securityPostureWarnings.push(
       `MDN HTTP Observatory reported ${obsResult.value.testsFailed} failed HTTP security header/configuration check(s) (Grade ${obsResult.value.grade ?? 'Unknown'}).`,
@@ -602,6 +706,24 @@ export async function runDomainScopeAnalysis(
       status: repProviderResult.status,
       timestamp: repProviderResult.timestamp,
     },
+    ...(liveHttpHeaders
+      ? [
+          {
+            name: liveHttpHeaders.source,
+            status: liveHttpHeaders.rawHeaders ? ('ok' as const) : ('error' as const),
+            timestamp: liveHttpHeaders.fetchedAt,
+          },
+        ]
+      : []),
+    ...(distributedChecks
+      ? [
+          {
+            name: distributedChecks.provider,
+            status: distributedChecks.nodes.length > 0 ? ('ok' as const) : ('error' as const),
+            timestamp: distributedChecks.checkedAt,
+          },
+        ]
+      : []),
   ];
 
   const previousSnap = getPreviousSnapshot(target.normalized);

@@ -14,19 +14,24 @@ import {
   ShieldAlert,
   Terminal,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import type { EmailAnalysisResult, SpfTreeNode } from '@/modules/osint/email-analysis';
-import { checkHibpPwnedHashRange, queryCirclVendorProductCves } from '@/providers/enrichment';
+import { checkHibpPwnedHashRange } from '@/providers/enrichment';
+import { queryNvdOrCirclProductCves, runDistributedNetworkCheck } from '@/providers/live-recon';
 import {
   FAKE_TEST_HTTP_HEADERS,
   parseHttpHeadersForTechnologies,
   type ParsedHeaderTechFinding,
 } from '@/providers/technology';
-import type { DomainScopeAnalysis, ScanDiffSummary } from '@/types/intelligence';
+import type {
+  DistributedCheckReport,
+  DomainScopeAnalysis,
+  ScanDiffSummary,
+} from '@/types/intelligence';
 import { sanitizeExternalUrl } from '@/utils/security';
 
 export function SectionLoadingSkeleton({ title }: { title: string }) {
@@ -945,7 +950,8 @@ function SpfTreeBranch({ node, depth }: { node: SpfTreeNode; depth: number }) {
 }
 
 export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysis }) {
-  const [rawHeaders, setRawHeaders] = useState('');
+  const liveHeaders = analysis.liveHttpHeaders;
+  const [rawHeaders, setRawHeaders] = useState(liveHeaders?.rawHeaders ?? '');
   const [headerMatches, setHeaderMatches] = useState<
     Array<
       ParsedHeaderTechFinding & {
@@ -953,15 +959,26 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
       }
     >
   >([]);
-  const [missingHeaders, setMissingHeaders] = useState<string[]>([]);
+  const [missingHeaders, setMissingHeaders] = useState<string[]>(
+    liveHeaders?.missingSecurityHeaders ?? [],
+  );
   const [scanningHeaders, setScanningHeaders] = useState(false);
+
+  useEffect(() => {
+    if (liveHeaders?.rawHeaders) {
+      setRawHeaders((prev) => prev || liveHeaders.rawHeaders);
+      setMissingHeaders(liveHeaders.missingSecurityHeaders);
+    }
+  }, [liveHeaders?.rawHeaders, liveHeaders?.missingSecurityHeaders]);
 
   const runHeaderCveScan = async (inputText: string) => {
     setScanningHeaders(true);
     const { findings, missingSecurityHeaders } = parseHttpHeadersForTechnologies(inputText);
     const enriched = await Promise.all(
       findings.map(async (f) => {
-        const cves = await queryCirclVendorProductCves(f.vendor, f.product).catch(() => []);
+        const cves = await queryNvdOrCirclProductCves(f.vendor, f.product, f.version).catch(
+          () => [],
+        );
         return { ...f, cves };
       }),
     );
@@ -1036,7 +1053,7 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
         </CardContent>
       </Card>
 
-      {/* Interactive Simulated / Pasted Header & CVE Lab */}
+      {/* Interactive Live & Lab Header & CVE Scanner */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1046,15 +1063,25 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
                 HTTP Header Fingerprint &amp; CVE Lookup Lab
               </CardTitle>
             </div>
-            <Badge variant="warning">Local Test Fixture / User-Provided Headers</Badge>
+            {liveHeaders?.rawHeaders ? (
+              <Badge variant="clean">Auto-Fetched ({liveHeaders.source})</Badge>
+            ) : (
+              <Badge variant="warning">Manual Paste / Test Fixture Ready</Badge>
+            )}
           </div>
           <CardDescription className="text-xs">
-            Direct cross-origin HTTP header reading is restricted by browser CORS. Paste captured
-            response headers from DevTools or load the built-in fake test headers to test technology
-            fingerprinting and live CIRCL CVE matching locally.
+            {liveHeaders?.rawHeaders
+              ? `Live response headers were retrieved automatically via ${liveHeaders.source} (${liveHeaders.statusLine ?? 'HTTP Response'}) and correlated with NIST NVD & CIRCL CVEs. You can also paste custom headers or run test fixtures below.`
+              : 'Live remote header collection unavailable for this host; paste captured headers from DevTools or load the built-in test headers for local NIST NVD & CIRCL CVE matching.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
+          {liveHeaders?.missingSecurityHeaders && liveHeaders.missingSecurityHeaders.length > 0 && (
+            <div className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-warning">
+              <strong>Live Header Audit ({liveHeaders.source}):</strong> Missing recommended headers
+              — {liveHeaders.missingSecurityHeaders.join(', ')}
+            </div>
+          )}
           <textarea
             value={rawHeaders}
             onChange={(e) => setRawHeaders(e.target.value)}
@@ -1064,6 +1091,19 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
             className="w-full rounded-lg border border-border bg-background p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           />
           <div className="flex flex-wrap gap-2">
+            {liveHeaders?.rawHeaders && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setRawHeaders(liveHeaders.rawHeaders);
+                  void runHeaderCveScan(liveHeaders.rawHeaders);
+                }}
+              >
+                Scan Live Server Headers
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -1081,7 +1121,7 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
               disabled={!rawHeaders.trim() || scanningHeaders}
               onClick={() => void runHeaderCveScan(rawHeaders)}
             >
-              {scanningHeaders ? 'Querying CIRCL CVE...' : 'Detect Tech & Match CVEs'}
+              {scanningHeaders ? 'Querying NVD / CIRCL CVE...' : 'Detect Tech & Match CVEs'}
             </Button>
           </div>
 
@@ -1111,7 +1151,7 @@ export function TechnologiesSection({ analysis }: { analysis: DomainScopeAnalysi
                     {m.cves && m.cves.length > 0 && (
                       <div className="space-y-1 border-t border-border pt-1.5">
                         <p className="font-semibold text-warning">
-                          Latest Product CVEs (CIRCL CVE Search):
+                          Latest Product CVEs (NIST NVD / CIRCL):
                         </p>
                         {m.cves.map((c) => (
                           <p key={c.cve} className="text-[11px] text-muted-foreground">
@@ -1482,6 +1522,7 @@ export function PqcReadinessSection({ analysis }: { analysis: DomainScopeAnalysi
 
 export function BreachHistorySection({ analysis }: { analysis: DomainScopeAnalysis }) {
   const breaches = analysis.breaches.value ?? [];
+  const emailExposures = analysis.emailExposures ?? [];
   const compromisedIps = (analysis.ips.value ?? []).filter((ip) =>
     ip.tags.some((t) => /compromised|malware|botnet|scanner/i.test(t)),
   );
@@ -1494,8 +1535,9 @@ export function BreachHistorySection({ analysis }: { analysis: DomainScopeAnalys
           <CardTitle>Historical Breach &amp; Compromise Check</CardTitle>
         </div>
         <CardDescription>
-          Queries Have I Been Pwned public breach incidents, AlienVault OTX indicators, and Shodan
-          InternetDB infrastructure tags. Key-gated breach feeds are disclosed honestly below.
+          Automatically queries Have I Been Pwned public breach incidents, XposedOrNot role/SOA
+          email breach records, AlienVault OTX indicators, and Shodan InternetDB infrastructure
+          tags.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-xs">
@@ -1550,11 +1592,40 @@ export function BreachHistorySection({ analysis }: { analysis: DomainScopeAnalys
           </div>
         )}
 
+        {emailExposures.length > 0 && (
+          <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2">
+            <p className="font-semibold text-foreground">
+              Automated Email Exposure Check (XposedOrNot Public API)
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {emailExposures.map((item) => (
+                <div
+                  key={item.email}
+                  className="rounded border border-border bg-background p-2.5 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-foreground break-all">{item.email}</span>
+                    <Badge variant={item.exposed ? 'problem' : item.error ? 'unknown' : 'clean'}>
+                      {item.exposed ? 'Exposed' : item.error ? 'Unavailable' : 'Clean'}
+                    </Badge>
+                  </div>
+                  {item.exposed && item.breaches.length > 0 && (
+                    <p className="text-[11px] text-warning">
+                      Breaches: {item.breaches.slice(0, 6).join(', ')}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="rounded-lg border border-border bg-surface p-3 text-muted-foreground space-y-1">
           <p className="font-semibold text-foreground">Serverless Breach Check Limitations</p>
           <p>
-            • Per-account credential dumps (HIBP Domain Search API, DeHashed, IntelX) require paid
-            private API keys and are excluded in browser-only mode.
+            • Automated email checks cover discovered SOA/DNS and common role addresses via
+            XposedOrNot; full organization-wide mailbox dumps (HIBP Enterprise Domain Search,
+            DeHashed, IntelX) require private API keys and are excluded in browser-only mode.
           </p>
           <p>
             • Web defacement archives (Zone-H) do not expose a CORS-enabled public API for browser
@@ -1567,23 +1638,45 @@ export function BreachHistorySection({ analysis }: { analysis: DomainScopeAnalys
 }
 
 /*
- * Passive Google Dorks & OSINT Framework Pivot Launcher
+ * Automated Distributed Checks, GitHub Code Search, XposedOrNot & OSINT Framework Pivots
  * Inspired by:
+ * - https://github.com/jsdelivr/globalping (jsDelivr Globalping)
+ * - https://github.com/XposedOrNot/XposedOrNot-API (MIT)
  * - https://github.com/lockfale/OSINT-Framework (MIT)
  * - https://github.com/opsdisk/pagodo (GPL-3.0, concept-only dork templates rewritten from scratch)
- * Never performs automated search-engine scraping or CAPTCHA bypassing; generates manual analyst links.
+ * Uses CORS-enabled APIs automatically and never bypasses CAPTCHAs.
  */
 export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis }) {
   const target = analysis.target.normalized;
   const isDomain = analysis.target.kind === 'domain';
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
   const [secretInput, setSecretInput] = useState('');
+  const [distReport, setDistReport] = useState<DistributedCheckReport | null>(
+    analysis.distributedChecks ?? null,
+  );
+  const [runningDistType, setRunningDistType] = useState<string | null>(null);
   const [hibpRes, setHibpRes] = useState<{
     checked: boolean;
     count: number;
     prefix: string;
     error?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (analysis.distributedChecks) {
+      setDistReport((prev) => prev ?? analysis.distributedChecks ?? null);
+    }
+  }, [analysis.distributedChecks]);
+
+  const handleRunDistributedProbe = async (checkType: 'http' | 'ping' | 'dns' | 'tcp') => {
+    setRunningDistType(checkType);
+    try {
+      const report = await runDistributedNetworkCheck(target, checkType);
+      setDistReport(report);
+    } finally {
+      setRunningDistType(null);
+    }
+  };
 
   const dorks = isDomain
     ? [
@@ -1615,65 +1708,54 @@ export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis 
         },
       ];
 
-  const checkHostLinks = [
-    {
-      label: 'Check-Host HTTP (Global Nodes)',
-      url: `https://check-host.net/check-http?host=${encodeURIComponent(target)}`,
-    },
-    {
-      label: 'Check-Host Ping (Global ICMP)',
-      url: `https://check-host.net/check-ping?host=${encodeURIComponent(target)}`,
-    },
-    {
-      label: 'Check-Host TCP Port Probe',
-      url: `https://check-host.net/check-tcp?host=${encodeURIComponent(target)}`,
-    },
-    {
-      label: 'Check-Host DNS Propagation',
-      url: `https://check-host.net/check-dns?host=${encodeURIComponent(target)}`,
-    },
-  ];
-
   const osintTree = [
     {
-      branch: 'Domain & Infrastructure (OSINT Framework)',
+      branch: 'Auto-Collected In-App (Live CORS APIs)',
       links: [
         {
-          label: 'crt.sh Certificate Logs',
+          label: `Certificate Transparency (${(analysis.certificates.value ?? []).length} certs)`,
           url: `https://crt.sh/?q=${encodeURIComponent(target)}`,
+          autoBadge: 'Auto',
         },
         {
-          label: 'ViewDNS Reverse / Info',
-          url: `https://viewdns.info/reverseip/?host=${encodeURIComponent(target)}&t=1`,
+          label: `IP / ASN / BGP Routing (${(analysis.ips.value ?? []).length} IPs)`,
+          url: `https://stat.ripe.net/app/launchpad/${encodeURIComponent(target)}`,
+          autoBadge: 'Auto',
         },
         {
-          label: 'Robtex / DNS Dump',
-          url: `https://www.robtex.com/dns-lookup/${encodeURIComponent(target)}`,
+          label: `Shodan InternetDB Tags & Ports`,
+          url: `https://www.shodan.io/search?query=${encodeURIComponent(target)}`,
+          autoBadge: 'Auto',
         },
         {
-          label: 'BGP.he.net Routing',
-          url: `https://bgp.he.net/dns/${encodeURIComponent(target)}`,
+          label: `AlienVault OTX Threat Pulses (${(analysis.threats.value ?? []).length})`,
+          url: `https://otx.alienvault.com/indicator/${isDomain ? 'domain' : 'ip'}/${encodeURIComponent(target)}`,
+          autoBadge: 'Auto',
         },
       ],
     },
     {
-      branch: 'Archives, Threat Intel & Exposure',
+      branch: 'External Portals (No Browser CORS)',
       links: [
         {
-          label: 'Internet Archive Wayback',
-          url: `https://web.archive.org/web/*/${encodeURIComponent(target)}`,
+          label: 'ViewDNS Reverse / Info',
+          url: `https://viewdns.info/reverseip/?host=${encodeURIComponent(target)}&t=1`,
+          autoBadge: 'External',
+        },
+        {
+          label: 'Robtex / DNS Dump',
+          url: `https://www.robtex.com/dns-lookup/${encodeURIComponent(target)}`,
+          autoBadge: 'External',
+        },
+        {
+          label: 'BGP.he.net Routing',
+          url: `https://bgp.he.net/dns/${encodeURIComponent(target)}`,
+          autoBadge: 'External',
         },
         {
           label: 'URLScan.io Public Search',
           url: `https://urlscan.io/search/#${encodeURIComponent(target)}`,
-        },
-        {
-          label: 'Shodan Search',
-          url: `https://www.shodan.io/search?query=${encodeURIComponent(target)}`,
-        },
-        {
-          label: 'AlienVault OTX Pulse',
-          url: `https://otx.alienvault.com/indicator/${isDomain ? 'domain' : 'ip'}/${encodeURIComponent(target)}`,
+          autoBadge: 'External',
         },
       ],
     },
@@ -1693,90 +1775,214 @@ export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis 
     setHibpRes({ checked: true, count: out.count, prefix: out.prefix, error: out.error });
   };
 
+  const publicMentions = analysis.publicMentions ?? [];
+  const emailExposures = analysis.emailExposures ?? [];
+
   return (
     <div className="space-y-6 text-xs">
-      {/* Check-Host.net Launcher */}
+      {/* Live Global Distributed Checks (Check-Host JSON + Globalping) */}
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-accent" aria-hidden="true" />
-            <CardTitle className="text-base">
-              Global Distributed Checks (Check-Host.net Launchers)
-            </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Globe className="h-4 w-4 text-accent" aria-hidden="true" />
+              <CardTitle className="text-base">
+                Global Distributed Checks (Check-Host.net &amp; Globalping Live)
+              </CardTitle>
+            </div>
+            {distReport && <Badge variant="clean">{distReport.provider}</Badge>}
           </div>
           <CardDescription className="text-xs">
-            Launches multi-node HTTP, Ping, TCP, and DNS propagation checks on Check-Host.net. Note:
-            check-host.net API omits browser CORS headers, so interactive results open directly in
-            your browser tab without proxy relaying.
+            Automatically executes live multi-region checks directly from your browser via{' '}
+            <code>Check-Host.net JSON API</code> with <code>jsDelivr Globalping API</code> fallback.
+            Switch probe types below anytime without leaving DomainScope.
           </CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          {checkHostLinks.map((item) => {
-            const safeHref = sanitizeExternalUrl(item.url);
-            if (!safeHref) return null;
-            return (
-              <Button key={item.label} asChild size="sm" variant="outline">
-                <a href={safeHref} target="_blank" rel="noopener noreferrer">
-                  {item.label}
-                  <ExternalLink className="h-3.5 w-3.5" />
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {(['http', 'ping', 'dns', 'tcp'] as const).map((probeType) => (
+              <Button
+                key={probeType}
+                type="button"
+                size="sm"
+                variant={distReport?.checkType === probeType ? 'default' : 'outline'}
+                disabled={runningDistType !== null}
+                onClick={() => void handleRunDistributedProbe(probeType)}
+              >
+                {runningDistType === probeType ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Globe className="h-3.5 w-3.5" />
+                )}
+                Run Live {probeType.toUpperCase()}
+              </Button>
+            ))}
+            {distReport?.reportUrl && sanitizeExternalUrl(distReport.reportUrl) && (
+              <Button asChild size="sm" variant="ghost">
+                <a
+                  href={sanitizeExternalUrl(distReport.reportUrl) ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Check-Host Full Report <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               </Button>
-            );
-          })}
+            )}
+          </div>
+
+          {!distReport ? (
+            <p className="text-muted-foreground">
+              Click any live probe above or wait for the initial distributed telemetry check.
+            </p>
+          ) : distReport.nodes.length === 0 ? (
+            <p className="text-warning">
+              {distReport.error ?? 'No distributed probe telemetry returned for this target.'}
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-surface text-muted-foreground">
+                  <tr>
+                    <th className="p-2.5 font-medium">Node</th>
+                    <th className="p-2.5 font-medium">Location</th>
+                    <th className="p-2.5 font-medium">Result</th>
+                    <th className="p-2.5 font-medium">Latency</th>
+                    <th className="p-2.5 font-medium">Resolved IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border bg-background/50">
+                  {distReport.nodes.map((node) => (
+                    <tr key={node.node}>
+                      <td className="p-2.5 font-mono text-foreground">{node.node}</td>
+                      <td className="p-2.5 text-muted-foreground">
+                        {[node.city, node.country].filter(Boolean).join(', ') || 'Global Node'}
+                      </td>
+                      <td className="p-2.5">
+                        <Badge
+                          variant={
+                            node.ok === true ? 'clean' : node.ok === false ? 'problem' : 'unknown'
+                          }
+                        >
+                          {node.statusLabel}
+                        </Badge>
+                      </td>
+                      <td className="p-2.5 font-mono text-foreground">
+                        {node.latencyMs !== undefined ? `${node.latencyMs} ms` : '—'}
+                      </td>
+                      <td className="p-2.5 font-mono text-muted-foreground">
+                        {node.resolvedAddress ?? '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </CardContent>
       </Card>
 
-      {/* Google Dorks Builder */}
+      {/* Automated GitHub Public Search + Google Dorks Templates */}
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <Search className="h-4 w-4 text-accent" aria-hidden="true" />
-            <CardTitle className="text-base">Google Dork Intelligence Templates</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Search className="h-4 w-4 text-accent" aria-hidden="true" />
+              <CardTitle className="text-base">
+                Public Code Mentions (Auto) &amp; Google Dork Intelligence Templates
+              </CardTitle>
+            </div>
+            <Badge variant="clean">{publicMentions.length} GitHub Repo Match(es)</Badge>
           </div>
           <CardDescription className="text-xs">
-            Curated passive search-engine queries scoped to {target}. DomainScope never automates
-            search scraping or CAPTCHA bypasses; open queries manually as an analyst.
+            Automatically searches GitHub public repositories referencing <code>{target}</code>{' '}
+            without an API key. Google Search blocks automated browser scraping via CORS/CAPTCHA, so
+            Google Dorks are also provided for one-click manual review.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-2.5">
-          {dorks.map((d) => {
-            const searchUrl = sanitizeExternalUrl(
-              `https://www.google.com/search?q=${encodeURIComponent(d.query)}`,
-            );
-            return (
-              <div
-                key={d.category}
-                className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="space-y-1 min-w-0">
-                  <p className="font-semibold text-foreground">{d.category}</p>
-                  <p className="font-mono text-muted-foreground break-all">{d.query}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => handleCopy(d.query)}
-                  >
-                    {copiedQuery === d.query ? (
-                      <Check className="h-3.5 w-3.5 text-success" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    Copy
-                  </Button>
-                  {searchUrl && (
-                    <Button asChild size="sm" variant="outline">
-                      <a href={searchUrl} target="_blank" rel="noopener noreferrer">
-                        Open Google <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </Button>
-                  )}
-                </div>
+        <CardContent className="space-y-3">
+          <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
+            <p className="font-semibold text-foreground">
+              Automated GitHub Public Repository Mentions ({publicMentions.length})
+            </p>
+            {publicMentions.length === 0 ? (
+              <p className="text-muted-foreground">
+                No public GitHub repositories matched "{target}" in repo name/description search.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {publicMentions.map((repo) => {
+                  const safeRepoUrl = sanitizeExternalUrl(repo.htmlUrl);
+                  return (
+                    <div
+                      key={repo.fullName}
+                      className="rounded border border-border bg-background p-2.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-mono font-semibold text-foreground">{repo.fullName}</p>
+                        {repo.description && (
+                          <p className="text-[11px] text-muted-foreground">{repo.description}</p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Badge>★ {repo.stars}</Badge>
+                        {safeRepoUrl && (
+                          <a
+                            href={safeRepoUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-accent hover:underline"
+                          >
+                            View <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {dorks.map((d) => {
+              const searchUrl = sanitizeExternalUrl(
+                `https://www.google.com/search?q=${encodeURIComponent(d.query)}`,
+              );
+              return (
+                <div
+                  key={d.category}
+                  className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-semibold text-foreground">{d.category}</p>
+                    <p className="font-mono text-muted-foreground break-all">{d.query}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleCopy(d.query)}
+                    >
+                      {copiedQuery === d.query ? (
+                        <Check className="h-3.5 w-3.5 text-success" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      Copy
+                    </Button>
+                    {searchUrl && (
+                      <Button asChild size="sm" variant="outline">
+                        <a href={searchUrl} target="_blank" rel="noopener noreferrer">
+                          Open Google <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </CardContent>
       </Card>
 
@@ -1790,7 +1996,8 @@ export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis 
             </CardTitle>
           </div>
           <CardDescription className="text-xs">
-            Structured open-source intelligence directory modeled on OSINT Framework workflows.
+            Shows which OSINT Framework data sources DomainScope already fetches automatically
+            versus CORS-restricted portals that open directly in your browser.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1810,10 +2017,15 @@ export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis 
                       href={safeHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-between rounded border border-border bg-background px-2.5 py-1.5 text-accent hover:border-accent/50"
+                      className="inline-flex items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-1.5 text-accent hover:border-accent/50"
                     >
                       <span>{l.label}</span>
-                      <ExternalLink className="h-3 w-3" />
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        <Badge variant={l.autoBadge === 'Auto' ? 'clean' : 'unknown'}>
+                          {l.autoBadge}
+                        </Badge>
+                        <ExternalLink className="h-3 w-3" />
+                      </span>
                     </a>
                   );
                 })}
@@ -1823,16 +2035,42 @@ export function ReconToolsSection({ analysis }: { analysis: DomainScopeAnalysis 
         </CardContent>
       </Card>
 
-      {/* HIBP k-Anonymity Password / Credential Exposure Check */}
+      {/* Automated Email Exposure (XposedOrNot) + HIBP k-Anonymity Password Range Check */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">HIBP k-Anonymity Credential Exposure Check</CardTitle>
           <CardDescription className="text-xs">
-            Checks if a password or token appears in Have I Been Pwned public dumps. Only the first
-            5 characters of the SHA-1 hash leave your browser.
+            Domain role emails are checked automatically via XposedOrNot below. For any specific
+            password or API secret, only the first 5 characters of its SHA-1 hash leave your browser
+            to query HIBP Pwned Passwords.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          {emailExposures.length > 0 && (
+            <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
+              <p className="font-semibold text-foreground">
+                Automated Role &amp; SOA Email Checks (XposedOrNot)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {emailExposures.map((item) => (
+                  <span
+                    key={item.email}
+                    className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1 font-mono text-[11px]"
+                  >
+                    {item.email}
+                    <Badge variant={item.exposed ? 'problem' : item.error ? 'unknown' : 'clean'}>
+                      {item.exposed
+                        ? `${item.breaches.length} Breach(es)`
+                        : item.error
+                          ? 'Err'
+                          : 'Clean'}
+                    </Badge>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               type="password"

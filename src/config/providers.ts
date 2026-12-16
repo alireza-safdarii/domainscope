@@ -225,6 +225,59 @@ export const DISCLOSED_PUBLIC_PROVIDERS: DisclosedProvider[] = [
     rateLimitNote: 'Public cached catalog (5 min) and k-Anonymity 5-char SHA-1 prefix lookup.',
     purpose: 'Checks documented domain data breaches and k-Anonymity credential/token exposure.',
   },
+  {
+    id: 'check-host-globalping',
+    name: 'Check-Host.net JSON API & jsDelivr Globalping API',
+    category: 'Global Distributed Network Checks',
+    endpoint: 'https://check-host.net/check-http & https://api.globalping.io/v1/measurements',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote: 'Public unauthenticated measurement quotas.',
+    purpose: 'Runs multi-node HTTP, Ping, DNS, and TCP checks directly from global vantage points.',
+  },
+  {
+    id: 'hackertarget-httpheaders',
+    name: 'HackerTarget HTTP Headers Inspection',
+    category: 'HTTP Header Fingerprinting',
+    endpoint: 'https://api.hackertarget.com/httpheaders/',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote: 'Free daily quota shared per IP; falls back to Globalping HTTP probe.',
+    purpose:
+      'Fetches live server HTTP response headers server-side for CORS-safe browser analysis.',
+  },
+  {
+    id: 'nist-nvd-v2',
+    name: 'NIST NVD CVE 2.0 API',
+    category: 'Technology CVE Correlation',
+    endpoint: 'https://services.nvd.nist.gov/rest/json/cves/2.0',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote: '5 public requests per 30-second rolling window without API key.',
+    purpose: 'Matches detected products, versions, and CPEs to published NVD CVEs and CVSS scores.',
+  },
+  {
+    id: 'xposedornot-api',
+    name: 'XposedOrNot Public Email Breach API',
+    category: 'Role-Email Breach Exposure',
+    endpoint: 'https://api.xposedornot.com/v1/check-email/',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote: 'Open public rate-limited REST endpoint (MIT).',
+    purpose:
+      'Checks discovered RDAP/DNS and role emails (admin@, security@, info@) for public leaks.',
+  },
+  {
+    id: 'github-public-search',
+    name: 'GitHub Public Repository Search API',
+    category: 'Public Code & Mention Reconnaissance',
+    endpoint: 'https://api.github.com/search/repositories',
+    authRequired: false,
+    corsVerified: true,
+    rateLimitNote: 'Unauthenticated Search API (~10 requests/minute per IP).',
+    purpose:
+      'Finds public repositories referencing the target domain or IP without search scraping.',
+  },
 ];
 
 export const UNAVAILABLE_PROVIDER_DISCLOSURES: ProviderUnavailableEntry[] = [
@@ -241,11 +294,11 @@ export const UNAVAILABLE_PROVIDER_DISCLOSURES: ProviderUnavailableEntry[] = [
     message: 'Provider Unavailable – Private API credentials or server-side processing required.',
   },
   {
-    provider: 'urlscan.io Search / Wayback CDX / Check-Host.net API / Direct Website Crawling',
+    provider: 'urlscan.io Search / Wayback CDX / Hudson Rock / Google Search Scraping',
     category: 'CORS & Browser Sandbox Boundaries',
-    reason: 'Browser CORS Policy Restriction',
+    reason: 'Browser CORS Policy / CAPTCHA Restriction',
     message:
-      'Provider Unavailable for direct fetch – Direct browser requests lack CORS headers without a server-side proxy; interactive launcher links are provided instead.',
+      'Provider Unavailable for direct fetch – Direct browser requests lack CORS headers or enforce CAPTCHAs; quick-launch analyst links are provided alongside automated Check-Host, Globalping, HackerTarget Headers, NVD, XposedOrNot, and GitHub Search.',
   },
   {
     provider: 'Spamhaus DNSBL (zen.spamhaus.org / dbl.spamhaus.org)',

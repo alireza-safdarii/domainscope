@@ -1,6 +1,7 @@
 export interface HttpGuardOptions {
   method?: 'GET' | 'POST';
   headers?: Record<string, string>;
+  body?: string;
   timeoutMs?: number;
   maxRetries?: number;
   signal?: AbortSignal;
@@ -18,7 +19,7 @@ export async function fetchTextWithGuard(
   url: string,
   options: HttpGuardOptions = {},
 ): Promise<HttpGuardResult<string>> {
-  const { method = 'GET', headers = {}, timeoutMs = 9500, maxRetries = 1, signal } = options;
+  const { method = 'GET', headers = {}, body, timeoutMs = 9500, maxRetries = 1, signal } = options;
 
   let attempt = 0;
   while (attempt <= maxRetries) {
@@ -38,6 +39,7 @@ export async function fetchTextWithGuard(
       const response = await fetch(url, {
         method,
         headers,
+        body,
         signal: controller.signal,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
@@ -139,7 +141,7 @@ export async function fetchJsonWithGuard<T>(
   url: string,
   options: HttpGuardOptions = {},
 ): Promise<HttpGuardResult<T>> {
-  const { method = 'GET', headers = {}, timeoutMs = 9500, maxRetries = 1, signal } = options;
+  const { method = 'GET', headers = {}, body, timeoutMs = 9500, maxRetries = 1, signal } = options;
 
   let attempt = 0;
   while (attempt <= maxRetries) {
@@ -159,6 +161,7 @@ export async function fetchJsonWithGuard<T>(
       const response = await fetch(url, {
         method,
         headers,
+        body,
         signal: controller.signal,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',

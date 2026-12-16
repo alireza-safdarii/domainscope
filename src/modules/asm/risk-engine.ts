@@ -318,6 +318,44 @@ export function evaluateAsmFindingsAndRisk(params: {
     }
   }
 
+  // 9. Missing Security Headers from Live CORS-Safe Inspection (when Observatory absent)
+  if (
+    !analysis.observatory.value?.grade &&
+    analysis.liveHttpHeaders?.missingSecurityHeaders &&
+    analysis.liveHttpHeaders.missingSecurityHeaders.length > 0
+  ) {
+    pushFinding({
+      id: `find:${targetRoot}:live-missing-sec-headers`,
+      title: `Missing Security Headers (${analysis.liveHttpHeaders.missingSecurityHeaders.length})`,
+      affectedAsset: targetRoot,
+      severity: 'Low',
+      evidence: `${analysis.liveHttpHeaders.source} reported missing headers: ${analysis.liveHttpHeaders.missingSecurityHeaders.join(', ')}.`,
+      confidence: 'medium',
+      detectionMethod: 'CORS-safe live HTTP response header probe',
+      remediation:
+        'Configure Strict-Transport-Security, Content-Security-Policy, X-Frame-Options, and X-Content-Type-Options at edge/web server.',
+      sourceProvider: analysis.liveHttpHeaders.source,
+      currentState: `Missing ${analysis.liveHttpHeaders.missingSecurityHeaders.join(', ')}`,
+    });
+  }
+
+  for (const exp of analysis.emailExposures ?? []) {
+    if (exp.exposed && exp.breaches.length > 0) {
+      pushFinding({
+        id: `find:${targetRoot}:xposed:${exp.email}`,
+        title: `Breach Exposure for Role/SOA Email (${exp.email})`,
+        affectedAsset: targetRoot,
+        severity: 'Medium',
+        evidence: `${exp.email} matched ${exp.breaches.length} breach(es): ${exp.breaches.slice(0, 6).join(', ')}.`,
+        confidence: 'medium',
+        detectionMethod: 'Automated XposedOrNot public email lookup',
+        remediation: 'Enforce MFA and rotate passwords/tokens for exposed role mailboxes.',
+        sourceProvider: exp.source,
+        currentState: `${exp.breaches.length} breach(es)`,
+      });
+    }
+  }
+
   // Sort findings by severity rank
   const rankOrder: Record<RiskSeverity, number> = {
     Critical: 0,

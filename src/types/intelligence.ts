@@ -365,12 +365,61 @@ export interface DomainScopeAnalysis {
   trancoRank: TrancoRankInfo | null;
   cveEnrichments: Record<string, CveEnrichmentInfo>;
   scanDiff: ScanDiffSummary | null;
+  liveHttpHeaders?: LiveHttpHeaderSnapshot | null;
+  distributedChecks?: DistributedCheckReport | null;
+  emailExposures?: EmailBreachExposure[];
+  publicMentions?: GitHubRepoMention[];
   graph: {
     nodes: GraphNodeData[];
     edges: GraphEdgeData[];
   };
   unavailableProviders: ProviderUnavailableEntry[];
   sourcesUsed: Array<{ name: string; status: ProviderResponseStatus; timestamp: string }>;
+}
+
+export interface DistributedCheckNodeResult {
+  node: string;
+  country?: string;
+  city?: string;
+  ok: boolean | null;
+  statusLabel: string;
+  latencyMs?: number;
+  resolvedAddress?: string;
+}
+
+export interface DistributedCheckReport {
+  checkType: 'http' | 'ping' | 'dns' | 'tcp';
+  target: string;
+  provider: 'Check-Host.net JSON API' | 'Globalping API';
+  checkedAt: string;
+  reportUrl?: string;
+  nodes: DistributedCheckNodeResult[];
+  error?: string;
+}
+
+export interface LiveHttpHeaderSnapshot {
+  rawHeaders: string;
+  source: string;
+  fetchedAt: string;
+  statusLine?: string;
+  missingSecurityHeaders: string[];
+  error?: string;
+}
+
+export interface EmailBreachExposure {
+  email: string;
+  exposed: boolean;
+  breaches: string[];
+  source: string;
+  error?: string;
+}
+
+export interface GitHubRepoMention {
+  fullName: string;
+  htmlUrl: string;
+  description?: string;
+  stars: number;
+  updatedAt: string;
 }
 
 export interface TyposquatFinding {
